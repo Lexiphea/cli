@@ -89,7 +89,8 @@ fn first_frame(wall: &Path, out: &Path) -> io::Result<()> {
         let ok = Command::new("ffmpeg")
             .args(["-y", "-loglevel", "error", "-i"])
             .arg(wall)
-            .args(["-frames:v", "1"])
+            // Fastest PNG compression: the same pixels in a third of the time on a 4K frame
+            .args(["-frames:v", "1", "-compression_level", "1"])
             .arg(out)
             .stdin(Stdio::null())
             .status()?
@@ -280,6 +281,8 @@ pub struct RandomArgs<'a> {
 pub fn random(ctx: &mut Ctx, a: &RandomArgs) -> Result<WallSet, Stop> {
     let dir = Path::new(a.dir);
     let mut walls = Vec::new();
+    // The smallest size that passes the filter
+    let mut min = None;
     if dir.is_dir() {
         find_walls(dir, &mut walls);
         if !a.no_filter {
@@ -292,29 +295,35 @@ pub fn random(ctx: &mut Ctx, a: &RandomArgs) -> Result<WallSet, Stop> {
                 let vals: Option<Vec<i64>> = ms.iter().map(|m| m.get(k).and_then(Value::as_i64)).collect();
                 vals.and_then(|v| v.into_iter().min()).ok_or_else(|| no_size(format!("no {k}")))
             };
-            let (min_w, min_h) = (dim("width")? as f64 * a.threshold, dim("height")? as f64 * a.threshold);
-            walls.retain(|w| size(w).is_some_and(|(width, height)| width as f64 >= min_w && height as f64 >= min_h));
+            min = Some((dim("width")? as f64 * a.threshold, dim("height")? as f64 * a.threshold));
         }
     }
-    if walls.is_empty() {
-        return Err(Stop::Fail("No valid wallpapers found".into()));
-    }
-    match fs::read_to_string(ctx.p.wall_dir().join("path.txt")) {
-        Ok(last) => {
-            if let Some(i) = walls.iter().position(|w| w == Path::new(&last)) {
-                walls.remove(i);
-                if walls.is_empty() {
-                    // Python's own `except ValueError` swallows "Only valid wallpaper is current",
-                    // then random.choice([]) raises IndexError
-                    return Err(Stop::Fail("Cannot choose from an empty sequence".into()));
-                }
-            }
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+    let fits = |w: &Path| {
+        min.is_none_or(|(min_w, min_h)| size(w).is_some_and(|(w, h)| w as f64 >= min_w && h as f64 >= min_h))
+    };
+    let last = match fs::read_to_string(ctx.p.wall_dir().join("path.txt")) {
+        Ok(last) => Some(PathBuf::from(last)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(fail(format!("cannot read the current wallpaper: {e}"))),
+    };
+    // Draw until one fits, so only the wallpapers drawn are measured: a video's size takes an ffprobe
+    // run. The first that fits is still a uniform pick among all that do.
+    let mut current = None;
+    while !walls.is_empty() {
+        let wall = walls.swap_remove(rand_below(walls.len()));
+        if last.as_ref() == Some(&wall) {
+            current = Some(wall);
+        } else if fits(&wall) {
+            return set(ctx, &wall, a.no_smart);
+        }
     }
-    let choice = walls.swap_remove(rand_below(walls.len()));
-    set(ctx, &choice, a.no_smart)
+    // Python's own `except ValueError` swallows "Only valid wallpaper is current", then
+    // random.choice([]) raises IndexError
+    Err(fail(if current.is_some_and(|w| fits(&w)) {
+        "Cannot choose from an empty sequence"
+    } else {
+        "No valid wallpapers found"
+    }))
 }
 
 /// `get_wallpaper()`

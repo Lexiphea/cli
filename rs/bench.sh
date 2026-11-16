@@ -17,6 +17,7 @@ cmds=(
     "wallpaper -f $W/wallhaven-rq6qp7.jpg"
     "wallpaper -f $W/Live/singularity-cosmic-vortex-moewalls-com.mp4"
     "wallpaper -r $SB/walls/pair -n"
+    "wallpaper -r $W"
 )
 
 # Timer runs inside the namespace, so the spawn floor is measured the same way.

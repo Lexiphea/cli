@@ -163,6 +163,11 @@ Optimizations after the port:
   `rs/.cargo/config.toml` builds for the local CPU (`target-cpu=native`). Thumbnails, smart options
   and schemes stayed byte-identical on all 67 still wallpapers. New wallpapers save 5-7 ms (rq6qp7
   116 → 109, 1351642.png 54 → 50, 914314.jpg 26 → 20 ms); decoding dominates the rest.
+- `wallpaper -r` draws a wallpaper first and checks only that one's size, drawing again if it is too
+  small, instead of measuring every wallpaper up front. A video's size takes an `ffprobe` run (55-85
+  ms each), so with 5 videos among 74 wallpapers: 345 → 8 ms.
+- A video's first frame is saved with `ffmpeg -compression_level 1`. Same pixels and colours, a
+  slightly larger PNG. New 4K video: 837 → 331 ms and 931 → 469 ms on two of them.
 
 New wallpaper (empty cache, `wallpaper -p`, median of 5, ms): 4K PNG 198 / 184 / 34; 2000x1366
 JPEG 118 / 104 / 33; MP4 not supported / 967 / 831 (ffmpeg's first frame dominates).

@@ -70,6 +70,13 @@ RUN_ENV=(HYPRLAND_INSTANCE_SIGNATURE=)
 run wallpaper -r "$SB/walls/pair"
 RUN_ENV=()
 check "wallpaper -r without Hyprland: clear error" eval 'exit_is 1 && grep -q "use -n" "$ROOT/stderr"'
+set_current_wall "$SB/walls/video/current.jpg"
+run wallpaper -r "$SB/walls/video"
+check "wallpaper -r skips the current wallpaper and ones too small" \
+    eval 'exit_is 0 && [[ $(cat "$state/wallpaper/path.txt") == */singularity-cosmic-vortex-moewalls-com.mp4 ]]'
+set_current_wall "$SB/walls/only/current.jpg"
+run wallpaper -r "$SB/walls/only"
+check "wallpaper -r with only the current wallpaper: error" eval 'exit_is 1 && grep -q "empty sequence" "$ROOT/stderr"'
 
 reset_sandbox
 run scheme set --nam nord
