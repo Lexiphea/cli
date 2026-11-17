@@ -166,8 +166,17 @@ Optimizations after the port:
 - `wallpaper -r` draws a wallpaper first and checks only that one's size, drawing again if it is too
   small, instead of measuring every wallpaper up front. A video's size takes an `ffprobe` run (55-85
   ms each), so with 5 videos among 74 wallpapers: 345 → 8 ms.
-- A video's first frame is saved with `ffmpeg -compression_level 1`. Same pixels and colours, a
-  slightly larger PNG. New 4K video: 837 → 331 ms and 931 → 469 ms on two of them.
+- A video's first frame comes from `ffmpeg` as raw pixels over a pipe, decoded on one thread. Before,
+  it was saved as a PNG that was then hashed and decoded again. A video's cache entry now goes by the
+  video's own hash. Same thumbnail and scheme on all 5 videos. New video, `wallpaper -p`: 196-454 →
+  110-287 ms.
+- A video's size is saved in its cache entry (`size.txt`) when its frame is read, so the `-r` size
+  filter no longer runs `ffprobe`. Over 300 `wallpaper -r` runs on the real folder, runs over 40 ms
+  went 21 → 0 and the slowest 95 → 9 ms. A never-seen video that is too small costs one frame (about
+  110 ms) instead of one `ffprobe` (56 ms), once.
+- The reload signals for btop and cava (`killall -USR2`) are sent without waiting for `killall`,
+  which takes about 4 ms. With the real `killall`, `scheme set`, `wallpaper -f` and `wallpaper -r`:
+  5.3 → 1.5 ms. `bench.sh` does not show this, since its `killall` is a shim.
 
 New wallpaper (empty cache, `wallpaper -p`, median of 5, ms): 4K PNG 198 / 184 / 34; 2000x1366
 JPEG 118 / 104 / 33; MP4 not supported / 967 / 831 (ffmpeg's first frame dominates).

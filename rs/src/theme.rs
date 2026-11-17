@@ -663,7 +663,13 @@ pub fn apply_colours(p: &Paths, cfg: &Config, s: &Scheme) -> io::Result<()> {
                 sc.spawn(move || {
                     let mut r = apply_simple(c, template, hash, dest, &extra);
                     if let (Ok(()), Some(app)) = (&r, signal) {
-                        r = run_quiet(&["killall", "-USR2", app]);
+                        // Not waited on: killall takes about 4 ms to look through /proc
+                        r = Command::new("killall")
+                            .args(["-USR2", app])
+                            .stderr(Stdio::null())
+                            .spawn()
+                            .map(drop)
+                            .map_err(e2s);
                     }
                     log(name, r);
                 });

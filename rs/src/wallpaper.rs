@@ -8,7 +8,7 @@ use material_colors::color::Rgb;
 use material_colors::hct::Hct;
 use serde_json::{Map, Value};
 use std::fs;
-use std::io::{self, Cursor};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -24,10 +24,6 @@ fn is_video(p: &Path) -> bool {
     VIDEO_EXT.contains(&suffix(p).as_str())
 }
 
-fn is_animated(p: &Path) -> bool {
-    suffix(p) == ".gif" || is_video(p)
-}
-
 fn is_valid(p: &Path) -> bool {
     let s = suffix(p);
     p.is_file() && (IMAGE_EXT.contains(&s.as_str()) || VIDEO_EXT.contains(&s.as_str()))
@@ -38,28 +34,28 @@ fn not_valid(wall: &Path) -> Stop {
 }
 
 /// The wallpaper's cache dir, holding its thumbnail and smart.json, filling in whatever is missing.
-/// Animated wallpapers go by their first frame, under the first frame's hash.
+/// Animated wallpapers go by their first frame.
 fn cache_dir(ctx: &Ctx, wall: &Path) -> Result<PathBuf, Stop> {
     fill_cache(&ctx.p.c_cache.join("wallpapers"), wall)
         .map_err(|e| fail(format!("cannot cache {}: {e}", wall.display())))
 }
 
 fn fill_cache(walls: &Path, wall: &Path) -> io::Result<PathBuf> {
-    let memo = walls.with_file_name("hashes");
-    let mut image = wall.to_path_buf();
-    let mut cache = walls.join(hash_file_cached(&memo, wall)?);
-    if is_animated(wall) {
-        image = cache.join("first_frame.png");
-        if !image.exists() {
-            first_frame(wall, &image)?;
-        }
-        cache = walls.join(hash_file_cached(&memo, &image)?);
-    }
+    let cache = walls.join(hash_file_cached(&walls.with_file_name("hashes"), wall)?);
     let thumb = cache.join("thumbnail.jpg");
-    if !thumb.exists() {
+    // A video's entry also holds its size, for the `-r` filter. Entries from older versions lack it.
+    let size_txt = cache.join("size.txt");
+    if !thumb.exists() || (is_video(wall) && !size_txt.exists()) {
         // As Pillow saves it: quality 75, chroma averaged over 2x2 blocks (4:2:0). That averaging
         // shifts the best colour on some wallpapers, so it matters for matching Python's picks.
-        let small = thumbnail(decode(&image)?);
+        let image = if is_video(wall) {
+            let frame = video_frame(wall)?;
+            atomic_write(&size_txt, format!("{} {}", frame.width(), frame.height()))?;
+            frame
+        } else {
+            decode(wall)?
+        };
+        let small = thumbnail(image);
         let mut jpg = Vec::new();
         let mut enc = Encoder::new(&mut jpg, 75);
         enc.set_sampling_factor(SamplingFactor::R_4_2_0);
@@ -82,24 +78,21 @@ fn decode(p: &Path) -> io::Result<DynamicImage> {
     ImageReader::open(p)?.with_guessed_format()?.decode().map_err(io::Error::other)
 }
 
-/// A video's first frame through ffmpeg, or a GIF's from its own decoder, as PNG.
-fn first_frame(wall: &Path, out: &Path) -> io::Result<()> {
-    fs::create_dir_all(out.parent().expect("in the cache dir"))?;
-    if is_video(wall) {
-        let ok = Command::new("ffmpeg")
-            .args(["-y", "-loglevel", "error", "-i"])
-            .arg(wall)
-            // Fastest PNG compression: the same pixels in a third of the time on a 4K frame
-            .args(["-frames:v", "1", "-compression_level", "1"])
-            .arg(out)
-            .stdin(Stdio::null())
-            .status()?
-            .success();
-        return if ok { Ok(()) } else { Err(io::Error::other("ffmpeg failed")) };
+/// A video's first frame, piped from ffmpeg as PPM: raw pixels, so nothing is compressed only to be
+/// decoded again.
+fn video_frame(wall: &Path) -> io::Result<DynamicImage> {
+    let o = Command::new("ffmpeg")
+        // One decoder thread: the multi-threaded default decodes frames past the first
+        .args(["-loglevel", "error", "-threads", "1", "-i"])
+        .arg(wall)
+        .args(["-frames:v", "1", "-f", "image2pipe", "-c:v", "ppm", "-"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::inherit())
+        .output()?;
+    if !o.status.success() {
+        return Err(io::Error::other("ffmpeg failed"));
     }
-    let mut png = Vec::new();
-    decode(wall)?.into_rgb8().write_to(&mut Cursor::new(&mut png), ImageFormat::Png).map_err(io::Error::other)?;
-    atomic_write(out, png)
+    image::load_from_memory_with_format(&o.stdout, ImageFormat::Pnm).map_err(io::Error::other)
 }
 
 /// Pillow's `thumbnail((128, 128), NEAREST)`: fit in 128x128 keeping the aspect ratio, taking the
@@ -225,27 +218,15 @@ pub fn set(ctx: &mut Ctx, wall: &Path, no_smart: bool) -> Result<WallSet, Stop> 
 }
 
 /// `get_size` for the size filter. None means Python's check_wall would return False.
-fn size(wall: &Path) -> Option<(i64, i64)> {
+fn size(walls: &Path, wall: &Path) -> Option<(i64, i64)> {
     if !is_video(wall) {
         return imagesize::size(wall).ok().map(|s| (s.width as i64, s.height as i64));
     }
-    let o = Command::new("ffprobe")
-        .args(["-v", "error", "-select_streams", "v:0", "-show_entries"])
-        .args(["stream=width,height:stream_side_data=rotation", "-of", "default=nw=1:nk=1"])
-        .arg(wall)
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !o.status.success() {
-        return None;
-    }
-    let nums: Vec<i64> =
-        String::from_utf8(o.stdout).ok()?.split_whitespace().map(|t| t.parse().ok()).collect::<Option<_>>()?;
-    match nums[..] {
-        [w, h, r, ..] if r % 180 != 0 => Some((h, w)),
-        [w, h, ..] => Some((w, h)),
-        _ => None,
-    }
+    // A video's size is saved with its thumbnail. Both come from its first frame, which a video
+    // that fits needs anyway.
+    let text = fs::read_to_string(fill_cache(walls, wall).ok()?.join("size.txt")).ok()?;
+    let (w, h) = text.split_once(' ')?;
+    Some((w.parse().ok()?, h.parse().ok()?))
 }
 
 /// `directory.rglob("*")` filtered by `is_valid_wallpaper`: symlinked files count, symlinked dirs aren't entered.
@@ -292,16 +273,17 @@ pub fn random(ctx: &mut Ctx, a: &RandomArgs) -> Result<WallSet, Stop> {
             min = Some((dim("width")? as f64 * a.threshold, dim("height")? as f64 * a.threshold));
         }
     }
+    let cache = ctx.p.c_cache.join("wallpapers");
     let fits = |wall: &Path| {
-        min.is_none_or(|(min_w, min_h)| size(wall).is_some_and(|(w, h)| w as f64 >= min_w && h as f64 >= min_h))
+        min.is_none_or(|(min_w, min_h)| size(&cache, wall).is_some_and(|(w, h)| w as f64 >= min_w && h as f64 >= min_h))
     };
     let last = match fs::read_to_string(ctx.p.wall_dir().join("path.txt")) {
         Ok(last) => Some(PathBuf::from(last)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(fail(format!("cannot read the current wallpaper: {e}"))),
     };
-    // Draw until one fits, so only the wallpapers drawn are measured: a video's size takes an ffprobe
-    // run. The first that fits is still a uniform pick among all that do.
+    // Draw until one fits, so only the wallpapers drawn are measured: a new video's size takes an
+    // ffmpeg run. The first that fits is still a uniform pick among all that do.
     let mut current = None;
     while !walls.is_empty() {
         let wall = walls.swap_remove(rand_below(walls.len()));

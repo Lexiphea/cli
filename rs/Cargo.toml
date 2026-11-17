@@ -6,7 +6,7 @@ description = "The caelestia CLI: colour schemes, app themes, wallpapers, the sh
 license = "GPL-3.0-only"
 
 [dependencies]
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "tiff"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "tiff", "pnm"] }
 imagesize = "0.14"
 jpeg-encoder = "0.7"
 material-colors = { version = "0.5", features = ["quantize"] }
