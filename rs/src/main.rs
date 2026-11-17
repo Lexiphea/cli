@@ -262,7 +262,7 @@ fn plan(ctx: &mut Ctx, args: &[String]) -> Result<Next, Stop> {
                 Ok(Next::ApplyWall(theme_ready(ctx)?, set))
             } else {
                 let w = wallpaper::current(ctx)?.filter(|s| !s.is_empty());
-                ctx.effects.push(Effect::Print(w.unwrap_or_else(|| "No wallpaper set".into())));
+                ctx.print(w.unwrap_or_else(|| "No wallpaper set".into()));
                 Ok(Next::Done)
             }
         }
@@ -314,7 +314,7 @@ fn plan(ctx: &mut Ctx, args: &[String]) -> Result<Next, Stop> {
         (Some(c), _) if c.starts_with('-') => {
             // `-v` wins over anything after it, as argparse runs no command then
             parse_rest(&args[..1], &[('v', "version", Flag)])?;
-            ctx.effects.push(Effect::Print(concat!("caelestia-cli ", env!("CARGO_PKG_VERSION")).into()));
+            ctx.print(concat!("caelestia-cli ", env!("CARGO_PKG_VERSION")).into());
             Ok(Next::Done)
         }
         (Some(c), _) => Err(Stop::Usage(format!(
@@ -339,7 +339,8 @@ fn help(args: &[String]) -> &'static str {
 
 /// The wallpaper post hook, after `apply_colours`.
 fn wall_hook(ctx: &Ctx, cfg: &Config, set: &wallpaper::WallSet) -> io::Result<()> {
-    cfg.reread_warn();
+    // Python reads the config again here, so an invalid one warns a second time
+    cfg.warn_invalid();
     let Ok(Some(hook)) = cfg.section("wallpaper").and_then(|w| theme::post_hook(&w)) else {
         return Ok(());
     };

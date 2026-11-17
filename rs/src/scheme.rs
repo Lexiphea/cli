@@ -106,7 +106,7 @@ fn read_colours(path: &Path) -> Result<Colours, Stop> {
     for line in splitlines(&text).into_iter().filter(|l| !l.is_empty()) {
         let parts: Vec<&str> = line.split(' ').collect();
         let [k, v] = parts[..] else {
-            return Err(Stop::Fail(format!("bad colour line in {}: {line:?}", path.display())));
+            return Err(fail(format!("bad colour line in {}: {line:?}", path.display())));
         };
         let v = v.trim();
         c.insert(k.trim().to_owned(), v.strip_prefix('#').unwrap_or(v).to_owned().into());
@@ -257,7 +257,7 @@ impl Ctx {
             match self.image_colours(&self.thumb, &s.variant, &s.flavour, &s.mode) {
                 Err(Stop::Missing) => {
                     self.notify("Unable to set dynamic scheme", NO_WALL.into());
-                    return Err(Stop::Fail(NO_WALL.into()));
+                    return Err(fail(NO_WALL));
                 }
                 r => r?,
             }
@@ -296,9 +296,7 @@ impl Ctx {
                 flavours.first().ok_or_else(|| fail(format!("scheme {name} has no flavours")))?.clone();
         }
         self.check_mode()?;
-        self.refresh()?;
-        self.save();
-        Ok(())
+        self.update()
     }
 
     fn set_flavour(&mut self, flavour: &str) -> Result<(), Stop> {
@@ -313,7 +311,7 @@ impl Ctx {
                 self.cur().name
             );
             self.notify("Unable to set scheme flavour", body);
-            return Err(Stop::Fail(format!("Invalid scheme flavour: \"{flavour}\". Valid flavours: {list}")));
+            return Err(fail(format!("Invalid scheme flavour: \"{flavour}\". Valid flavours: {list}")));
         }
         self.cur_mut().flavour = flavour.into();
         self.check_mode()?;
@@ -329,7 +327,7 @@ impl Ctx {
         if !modes.iter().any(|m| m == mode) {
             let body = format!("Scheme \"{} {}\" does not have a {mode} mode.", s.name, s.flavour);
             self.notify("Unable to set scheme mode", body);
-            return Err(Stop::Fail(format!("Invalid scheme mode: \"{mode}\". Valid modes: {}", py_repr_list(&modes))));
+            return Err(fail(format!("Invalid scheme mode: \"{mode}\". Valid modes: {}", py_repr_list(&modes))));
         }
         self.cur_mut().mode = mode.into();
         self.update()
@@ -352,7 +350,7 @@ impl Ctx {
         self.update()
     }
 
-    fn print(&mut self, s: String) {
+    pub fn print(&mut self, s: String) {
         self.effects.push(Effect::Print(s));
     }
 }

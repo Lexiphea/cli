@@ -1,6 +1,6 @@
 //! Wallpapers, ported from the Python CLI's `utils/wallpaper.py` and `subcommands/wallpaper.py`.
 
-use crate::scheme::{Ctx, Effect, Stop, fail};
+use crate::scheme::{Ctx, Effect, Scheme, Stop, fail};
 use crate::util::{atomic_write, dumps, hash_file_cached, hypr_json, rand_below};
 use image::{DynamicImage, GenericImageView, ImageFormat, ImageReader, Pixel, RgbImage};
 use jpeg_encoder::{ChromaSubsamplingMethod, ColorType, Encoder, SamplingFactor};
@@ -188,13 +188,7 @@ pub fn print_colours(ctx: &mut Ctx, wall: &str, no_smart: bool) -> Result<(), St
     let flavour = cur.flavour.clone();
     let thumb = cache.join("thumbnail.jpg");
     let colours = ctx.image_colours(&thumb, &variant, &flavour, &mode)?;
-    let mut m = Map::new();
-    m.insert("name".into(), "dynamic".into());
-    m.insert("flavour".into(), flavour.into());
-    m.insert("mode".into(), mode.into());
-    m.insert("variant".into(), variant.into());
-    m.insert("colours".into(), Value::Object(colours));
-    ctx.effects.push(Effect::Print(dumps(&Value::Object(m))));
+    ctx.print(Scheme { name: "dynamic".into(), flavour, mode, variant, colours, notify: false }.to_json());
     Ok(())
 }
 
@@ -298,8 +292,8 @@ pub fn random(ctx: &mut Ctx, a: &RandomArgs) -> Result<WallSet, Stop> {
             min = Some((dim("width")? as f64 * a.threshold, dim("height")? as f64 * a.threshold));
         }
     }
-    let fits = |w: &Path| {
-        min.is_none_or(|(min_w, min_h)| size(w).is_some_and(|(w, h)| w as f64 >= min_w && h as f64 >= min_h))
+    let fits = |wall: &Path| {
+        min.is_none_or(|(min_w, min_h)| size(wall).is_some_and(|(w, h)| w as f64 >= min_w && h as f64 >= min_h))
     };
     let last = match fs::read_to_string(ctx.p.wall_dir().join("path.txt")) {
         Ok(last) => Some(PathBuf::from(last)),

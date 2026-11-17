@@ -79,7 +79,7 @@ build_template() {
     mkdir -p "$ROOT"
     write_shims
     SB=$TPL # build in place
-    mkdir -p "$SB"/{config/caelestia/templates,data,state/caelestia,cache/caelestia,pictures/Wallpapers,videos,tmp,pts,media}
+    mkdir -p "$SB"/{config/caelestia/templates,data,state/caelestia,cache/caelestia,videos,tmp,pts,media}
     mkdir -p "$SB/home/.icons/Papirus" # makes papirus colour sync run, through the sudo shim
     touch "$SB/pts/0" "$SB/pts/1" "$SB/pts/ptmx"
 
@@ -102,32 +102,22 @@ EOF
     echo old > "$SB/config/zed/old.json"
     ln -s ../old.json "$SB/config/zed/themes/caelestia.json"
 
-    # Media made from real wallpapers: an animated GIF, an uncached PNG, and tiny files the size filter drops
+    # Media made from a real wallpaper: an animated GIF, an uncached PNG, and a tiny PNG the size filter drops
     local src=$WALLS/b-139.jpg
     ffmpeg -v error -loop 1 -i "$src" -vf "scale=480:-1" -frames:v 3 -r 3 "$SB/media/anim.gif"
     ffmpeg -v error -i "$src" -vf "scale=1800:-1,hflip" "$SB/media/fresh.png"
     ffmpeg -v error -i "$src" -vf "scale=100:100" "$SB/media/tiny.png"
-    ffmpeg -v error -f lavfi -i "color=c=red:s=160x90:d=1" -pix_fmt yuv420p "$SB/media/tiny.mp4"
-    ln -s "$WALLS/b-097.jpg" "$SB/media/link.jpg"
-    echo "not an image" > "$SB/media/notes.txt"
 
     # Dirs for `wallpaper -r`. Copies, not symlinks, so the "skip the current wallpaper" check can match.
-    local w=$SB/pictures/Wallpapers
-    cp "$WALLS/wallhaven-rq6qp7.jpg" "$w/current.jpg"
-    cp "$WALLS/b-139.jpg" "$w/b-139.jpg"
-    cp "$SB/media/tiny.png" "$w/tiny.png"
-    cp "$SB/media/tiny.mp4" "$w/tiny.mp4"
-    cp "$SB/media/notes.txt" "$w/notes.txt"
-    mkdir -p "$w/sub"
-    cp "$SB/media/tiny.png" "$w/sub/tiny2.png"
-    mkdir -p "$SB/walls/pair" "$SB/walls/video" "$SB/walls/only" "$SB/walls/empty"
-    cp "$w/current.jpg" "$SB/walls/pair/current.jpg"
+    local current=$WALLS/wallhaven-rq6qp7.jpg
+    mkdir -p "$SB/walls/pair" "$SB/walls/video" "$SB/walls/only"
+    cp "$current" "$SB/walls/pair/current.jpg"
     cp "$WALLS/b-097.jpg" "$SB/walls/pair/b-097.jpg"
-    cp "$w/notes.txt" "$SB/walls/pair/notes.txt"
-    cp "$w/current.jpg" "$SB/walls/video/current.jpg"
-    cp "$w/tiny.png" "$SB/walls/video/tiny.png"
+    echo "not an image" > "$SB/walls/pair/notes.txt"
+    cp "$current" "$SB/walls/video/current.jpg"
+    cp "$SB/media/tiny.png" "$SB/walls/video/tiny.png"
     ln -s "$WALLS/Live/singularity-cosmic-vortex-moewalls-com.mp4" "$SB/walls/video/vortex.mp4"
-    cp "$w/current.jpg" "$SB/walls/only/current.jpg"
+    cp "$current" "$SB/walls/only/current.jpg"
 
     # Warm the caches, so the warm cases skip colour generation.
     # Only cache/ is kept; state and generated theme files are rebuilt below.

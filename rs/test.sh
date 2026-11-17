@@ -5,7 +5,6 @@
 # Usage: rs/test.sh     REBUILD=1 rebuilds the sandbox template.
 set -uo pipefail
 source "$(dirname "$0")/sandbox.sh"
-W=$HOME/Pictures/Wallpapers
 state=$SB/state/caelestia
 
 [[ -x $RS_BIN ]] || { echo "build first: cargo build --release" >&2; exit 1; }

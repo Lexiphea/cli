@@ -3,7 +3,7 @@
 use crate::scheme::{Scheme, Stop, fail};
 use crate::util::{
     Colours, Paths, atomic_write, char_slice, dumps, file_name, is_lua_config, new_session, out, py_int16, read_text,
-    truthy, which,
+    truthy, warn, which,
 };
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -43,11 +43,9 @@ const SEQUENCE_KEYS: [&str; 21] = [
 #[derive(Default)]
 pub struct Config {
     /// Invalid JSON: Python warns (on stdout) each time it reads the config, and uses `{}`.
-    pub invalid: bool,
+    invalid: bool,
     root: Map<String, Value>,
 }
-
-const WARN_INVALID: &str = "\x1b[33m:: Warning: failed to parse config, invalid JSON\x1b[0m";
 
 impl Config {
     pub fn load(p: &Paths) -> Result<Config, Stop> {
@@ -73,10 +71,10 @@ impl Config {
         }
     }
 
-    /// `get_config()` as called from the wallpaper post-hook step (warns again if invalid).
-    pub fn reread_warn(&self) {
+    /// The warning `get_config()` prints on every read of an invalid config.
+    pub fn warn_invalid(&self) {
         if self.invalid {
-            out(WARN_INVALID);
+            warn("failed to parse config, invalid JSON");
         }
     }
 }
@@ -579,9 +577,7 @@ fn log(name: &str, r: Res) {
 /// `theme.apply_colours`: every enabled app theme in parallel, then the post hook. The caller holds
 /// the theme lock (see `main.rs`).
 pub fn apply_colours(p: &Paths, cfg: &Config, s: &Scheme) -> io::Result<()> {
-    if cfg.invalid {
-        out(WARN_INVALID);
-    }
+    cfg.warn_invalid();
     // Validated in precheck(), so these can't fail here
     let theme = cfg.section("theme").unwrap_or_default();
     let clients = discord_clients(&theme).unwrap_or_default();

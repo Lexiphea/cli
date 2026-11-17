@@ -8,16 +8,15 @@ RS=${2:-$RS_BIN}
 ensure_template
 reset_sandbox
 
-W=$HOME/Pictures/Wallpapers
 cmds=(
     "scheme get"
     "scheme list"
     "scheme set --notify -m dark"
-    "wallpaper -p $W/wallhaven-rq6qp7.jpg"
-    "wallpaper -f $W/wallhaven-rq6qp7.jpg"
-    "wallpaper -f $W/Live/singularity-cosmic-vortex-moewalls-com.mp4"
+    "wallpaper -p $WALLS/wallhaven-rq6qp7.jpg"
+    "wallpaper -f $WALLS/wallhaven-rq6qp7.jpg"
+    "wallpaper -f $WALLS/Live/singularity-cosmic-vortex-moewalls-com.mp4"
     "wallpaper -r $SB/walls/pair -n"
-    "wallpaper -r $W"
+    "wallpaper -r $WALLS"
 )
 
 # Timer runs inside the namespace, so the spawn floor is measured the same way.
@@ -39,5 +38,5 @@ printf '%-62s %8s\n' command ms
 printf '%-62s %8s\n' "(spawn floor: /usr/bin/true)" "$(median /usr/bin/true)"
 for c in "${cmds[@]}"; do
     # shellcheck disable=SC2086
-    printf '%-62s %8s\n' "${c/$W\//}" "$(median "$RS" $c)"
+    printf '%-62s %8s\n' "${c/$WALLS\//}" "$(median "$RS" $c)"
 done

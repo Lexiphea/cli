@@ -215,7 +215,7 @@ pub fn read_text(p: &Path) -> io::Result<String> {
 }
 
 /// A random u64 from std's per-process random hasher keys; no RNG crate needed.
-pub fn rand_u64() -> u64 {
+fn rand_u64() -> u64 {
     RandomState::new().hash_one(0u8)
 }
 
