@@ -299,10 +299,19 @@ fn plan(ctx: &mut Ctx, args: &[String]) -> Result<Next, Stop> {
         (Some("record"), _) => {
             let mut o = parse(
                 &args[1..],
-                &[('r', "region", Opt), ('s', "sound", Flag), ('p', "pause", Flag), ('c', "clipboard", Flag)],
+                &[
+                    ('r', "region", Opt),
+                    ('w', "window", Value),
+                    ('W', "workspace", Value),
+                    ('s', "sound", Flag),
+                    ('p', "pause", Flag),
+                    ('c', "clipboard", Flag),
+                ],
             )?;
             let a = record::Args {
                 region: o.remove("region"),
+                window: o.remove("window").flatten(),
+                workspace: o.remove("workspace").flatten(),
                 sound: o.contains_key("sound"),
                 pause: o.contains_key("pause"),
                 clipboard: o.contains_key("clipboard"),

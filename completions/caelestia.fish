@@ -92,6 +92,8 @@ complete -c caelestia -n "$seen scheme && $seen set" -s 'v' -l 'variant' -d 'Set
 
 # Record
 complete -c caelestia -n "$seen record" -s 'r' -l 'region' -d 'Capture region'
+complete -c caelestia -n "$seen record" -s 'w' -l 'window' -r -d 'Capture a window by address, even off screen'
+complete -c caelestia -n "$seen record" -s 'W' -l 'workspace' -r -d 'Capture a workspace by name, even off screen'
 complete -c caelestia -n "$seen record" -s 's' -l 'sound' -d 'Capture sound'
 complete -c caelestia -n "$seen record" -s 'c' -l 'clipboard' -d 'Copy recording path to clipboard'
 

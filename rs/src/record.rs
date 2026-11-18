@@ -19,6 +19,10 @@ const MAX_FPS: i64 = 60;
 pub struct Args {
     /// `-r` alone means "pick one with slurp"
     pub region: Option<Option<String>>,
+    /// A Hyprland window address, recorded through the screencast portal so it needn't be on screen
+    pub window: Option<String>,
+    /// A workspace name, recorded the same way
+    pub workspace: Option<String>,
     pub sound: bool,
     pub pause: bool,
     pub clipboard: bool,
@@ -62,7 +66,18 @@ fn start(p: &Paths, a: &Args, state: &Path) -> Result<(), Stop> {
     let monitors = hypr_json("monitors").map_err(|e| fail(format!("cannot query Hyprland monitors: {e}")))?;
     let monitors = monitors.as_array().map(Vec::as_slice).unwrap_or_default();
     let int = |m: &Value, k: &str| m[k].as_i64().unwrap_or(0);
-    if let Some(region) = &a.region {
+    let io_fail = |e: io::Error| fail(e.to_string());
+    fs::create_dir_all(state).map_err(io_fail)?;
+    // hypr/xdph-picker answers the portal's picker with this target instead of showing a popup
+    let request = state.join("portal-target");
+    let target = match (&a.window, &a.workspace) {
+        (Some(w), _) => Some(format!("window:{w}")),
+        (None, Some(w)) => Some(format!("workspace:{w}")),
+        (None, None) => None,
+    };
+    if target.is_none()
+        && let Some(region) = &a.region
+    {
         let region = match region {
             Some(r) => r.trim().to_owned(),
             None => {
@@ -91,8 +106,8 @@ fn start(p: &Paths, a: &Args, state: &Path) -> Result<(), Stop> {
         args.extend(["region".into(), "-region".into(), region, "-f".into(), fps.min(MAX_FPS).to_string()]);
     } else {
         let m = monitors.iter().find(|m| m["focused"] == true).ok_or_else(|| fail("no focused monitor"))?;
-        let name = m["name"].as_str().unwrap_or_default().to_owned();
-        args.extend([name, "-f".into(), refresh(m).min(MAX_FPS).to_string()]);
+        let name = if target.is_some() { "portal" } else { m["name"].as_str().unwrap_or_default() };
+        args.extend([name.to_owned(), "-f".into(), refresh(m).min(MAX_FPS).to_string()]);
     }
     if a.sound {
         args.extend(["-a".into(), "default_output".into()]);
@@ -105,10 +120,17 @@ fn start(p: &Paths, a: &Args, state: &Path) -> Result<(), Stop> {
         Some(_) => return Err(fail("cli.json: record.extraArgs must be a list of strings")),
     }
 
-    let io_fail = |e: io::Error| fail(e.to_string());
     let recording = state.join("recording.mp4");
-    fs::create_dir_all(state).map_err(io_fail)?;
     args.extend(["-o".into(), recording.to_string_lossy().into_owned()]);
+    // Removed on return: the picker has consumed it by then, and a leftover would answer the next
+    // unrelated screen share
+    let _request = match target {
+        Some(target) => {
+            fs::write(&request, target).map_err(io_fail)?;
+            Some(RemoveOnDrop(&request))
+        }
+        None => None,
+    };
     let mut child = new_session(Command::new(RECORDER).args(&args))
         .spawn()
         .map_err(|e| fail(format!("cannot run {RECORDER}: {e}")))?;
@@ -128,13 +150,21 @@ fn start(p: &Paths, a: &Args, state: &Path) -> Result<(), Stop> {
                     args.join(" ")
                 );
                 notify(&["Recording failed".into(), msg]).map_err(io_fail)?;
-                return Ok(());
+                break;
             }
-            Some(_) => return Ok(()),
+            Some(_) => break,
             None => sleep(Duration::from_millis(20)),
         }
     }
     Ok(())
+}
+
+struct RemoveOnDrop<'a>(&'a Path);
+
+impl Drop for RemoveOnDrop<'_> {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(self.0);
+    }
 }
 
 fn close_notification(id: &str) {

@@ -1,9 +1,12 @@
-usage: caelestia record [-h] [-r [REGION]] [-s] [-p] [-c]
+usage: caelestia record [-h] [-r [REGION]] [-w WINDOW] [-W WORKSPACE] [-s] [-p] [-c]
 
 options:
   -h, --help            show this help message and exit
   -r, --region [REGION]
                         record a region
+  -w, --window WINDOW   record a window by its Hyprland address, even off screen
+  -W, --workspace WORKSPACE
+                        record a workspace by name, even off screen
   -s, --sound           record audio
   -p, --pause           pause/resume the recording
   -c, --clipboard       copy recording path to clipboard
