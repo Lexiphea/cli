@@ -352,7 +352,7 @@ fn help(args: &[String]) -> &'static str {
 fn wall_hook(ctx: &Ctx, cfg: &Config, set: &wallpaper::WallSet) -> io::Result<()> {
     // Python reads the config again here, so an invalid one warns a second time
     cfg.warn_invalid();
-    let Ok(Some(hook)) = cfg.section("wallpaper").and_then(|w| theme::post_hook(&w)) else {
+    let Ok(Some(hook)) = cfg.section("wallpaper").and_then(theme::post_hook) else {
         return Ok(());
     };
     Command::new("/bin/sh")
