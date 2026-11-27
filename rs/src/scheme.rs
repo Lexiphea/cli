@@ -112,6 +112,15 @@ fn scheme_from_json(v: Value) -> Option<Scheme> {
     })
 }
 
+fn parse_colour_line(line: &str) -> Option<(&str, &str)> {
+    let (k, v) = line.split_once(' ')?;
+    if v.contains(' ') {
+        return None;
+    }
+    let v = v.trim();
+    Some((k.trim(), v.strip_prefix('#').unwrap_or(v)))
+}
+
 /// `read_colours_from_file`. Malformed lines are a ValueError in Python.
 fn read_colours(path: &Path) -> Result<Colours, Stop> {
     let text = read_text(path).map_err(|e| fail(format!("cannot read {}: {e}", path.display())))?;
@@ -120,14 +129,10 @@ fn read_colours(path: &Path) -> Result<Colours, Stop> {
         if line.is_empty() {
             return Ok(());
         }
-        let Some((k, v)) = line.split_once(' ') else {
+        let Some((k, v)) = parse_colour_line(line) else {
             return Err(fail(format!("bad colour line in {}: {line:?}", path.display())));
         };
-        if v.contains(' ') {
-            return Err(fail(format!("bad colour line in {}: {line:?}", path.display())));
-        }
-        let v = v.trim();
-        c.insert(k.trim().to_owned(), v.strip_prefix('#').unwrap_or(v).to_owned().into());
+        c.insert(k.to_owned(), v.to_owned().into());
         Ok(())
     })?;
     Ok(c)
@@ -143,20 +148,16 @@ fn stream_colours_json(text: &str, out: &mut String) -> bool {
         if line.is_empty() {
             return Ok(());
         }
-        let Some((k, v)) = line.split_once(' ') else {
+        let Some((k, v)) = parse_colour_line(line) else {
             return Err(Stop::Missing);
         };
-        if v.contains(' ') {
-            return Err(Stop::Missing);
-        }
         if !first {
             out.push_str(", ");
         }
         first = false;
-        dump_str(k.trim(), out);
+        dump_str(k, out);
         out.push_str(": ");
-        let v = v.trim();
-        dump_str(v.strip_prefix('#').unwrap_or(v), out);
+        dump_str(v, out);
         Ok(())
     })
     .is_ok();
@@ -249,7 +250,7 @@ impl Ctx {
     /// this one reads and the themes it writes always match. Call before reading any state.
     pub fn lock(&mut self) -> Result<(), Stop> {
         let path = self.p.c_state.join("theme.lock");
-        let open = || OpenOptions::new().write(true).create(true).open(&path);
+        let open = || OpenOptions::new().write(true).create(true).truncate(false).open(&path);
         let f = match open() {
             Ok(f) => Ok(f),
             Err(e) if e.kind() == io::ErrorKind::NotFound => fs::create_dir_all(&self.p.c_state).and_then(|()| open()),
@@ -503,7 +504,8 @@ pub fn get(ctx: &mut Ctx, flags: [bool; 4]) -> Result<(), Stop> {
         let out: Vec<String> = flags
             .into_iter()
             .zip([&s.name, &s.flavour, &s.mode, &s.variant])
-            .filter_map(|(on, v)| on.then(|| v.clone()))
+            .filter(|&(on, _)| on)
+            .map(|(_, v)| v.clone())
             .collect();
         for v in out {
             ctx.print(v);

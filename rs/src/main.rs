@@ -4,6 +4,7 @@ mod colours;
 mod record;
 mod scheme;
 mod shell;
+mod template;
 mod theme;
 mod util;
 mod wallpaper;

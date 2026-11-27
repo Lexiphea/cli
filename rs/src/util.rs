@@ -445,20 +445,18 @@ pub fn truthy(v: &Value) -> bool {
     }
 }
 
+unsafe extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
 /// Send a POSIX signal to `pid`. Returns whether `kill(2)` succeeded.
 pub fn kill_pid(pid: i32, sig: i32) -> bool {
-    unsafe extern "C" {
-        fn kill(pid: i32, sig: i32) -> i32;
-    }
     // SAFETY: kill(2) is a plain libc syscall with no Rust invariants.
     unsafe { kill(pid, sig) == 0 }
 }
 
 /// Whether `pid` is still a live (non-zombie) process.
 pub fn pid_alive(pid: i32) -> bool {
-    unsafe extern "C" {
-        fn kill(pid: i32, sig: i32) -> i32;
-    }
     const EPERM: i32 = 1;
     // SAFETY: signal 0 only checks process existence without delivering a signal.
     let exists = unsafe { kill(pid, 0) == 0 } || io::Error::last_os_error().raw_os_error() == Some(EPERM);

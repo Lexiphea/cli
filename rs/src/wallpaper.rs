@@ -259,8 +259,8 @@ fn smart(img: &RgbImage) -> (&'static str, &'static str) {
         sum_yb2 += yb * yb;
     }
     let (mean_rg, mean_yb) = (sum_rg / n, sum_yb / n);
-    let std_rg = (sum_rg2 / n - mean_rg * mean_rg).max(0.0).sqrt();
-    let std_yb = (sum_yb2 / n - mean_yb * mean_yb).max(0.0).sqrt();
+    let std_rg = (sum_rg2 / n - mean_rg.powi(2)).max(0.0).sqrt();
+    let std_yb = (sum_yb2 / n - mean_yb.powi(2)).max(0.0).sqrt();
     let colourfulness = std_rg.hypot(std_yb) + 0.3 * mean_rg.hypot(mean_yb);
     let variant = match colourfulness {
         c if c < 10.0 => "neutral",
