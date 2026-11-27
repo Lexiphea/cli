@@ -327,6 +327,10 @@ pub fn hash_file(p: &Path) -> io::Result<String> {
     Ok(hex(&h.finalize()))
 }
 
+pub fn hash_bytes(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
+}
+
 fn hex(bytes: &[u8]) -> String {
     const LUT: &[u8; 16] = b"0123456789abcdef";
     let mut out = Vec::with_capacity(bytes.len() * 2);

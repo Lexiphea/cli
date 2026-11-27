@@ -1,7 +1,7 @@
 //! Wallpapers, ported from the Python CLI's `utils/wallpaper.py` and `subcommands/wallpaper.py`.
 
 use crate::scheme::{Ctx, Effect, Scheme, Stop, fail};
-use crate::util::{atomic_write, dumps, hash_file_cached, hypr_json, rand_below};
+use crate::util::{atomic_write, dumps, hash_bytes, hash_file_cached, hypr_json, rand_below};
 use image::{DynamicImage, GenericImageView, ImageFormat, ImageReader, Pixel, RgbImage};
 use jpeg_encoder::{ChromaSubsamplingMethod, ColorType, Encoder, SamplingFactor};
 use material_colors::color::Rgb;
@@ -12,75 +12,144 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-const IMAGE_EXT: [&str; 7] = [".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".gif"];
-const VIDEO_EXT: [&str; 5] = [".mp4", ".mkv", ".webm", ".mov", ".avi"];
+const IMAGE_EXT: [&str; 7] = ["jpg", "jpeg", "png", "webp", "tif", "tiff", "gif"];
+const VIDEO_EXT: [&str; 5] = ["mp4", "mkv", "webm", "mov", "avi"];
 
-/// `Path.suffix.lower()`
-fn suffix(p: &Path) -> String {
-    p.extension().map_or_else(String::new, |e| format!(".{}", e.to_string_lossy().to_lowercase()))
+fn has_ext(p: &Path, exts: &[&str]) -> bool {
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| exts.iter().any(|&x| e.eq_ignore_ascii_case(x)))
 }
 
 fn is_video(p: &Path) -> bool {
-    VIDEO_EXT.contains(&suffix(p).as_str())
+    has_ext(p, &VIDEO_EXT)
+}
+
+fn has_valid_ext(p: &Path) -> bool {
+    has_ext(p, &IMAGE_EXT) || has_ext(p, &VIDEO_EXT)
 }
 
 fn is_valid(p: &Path) -> bool {
-    let s = suffix(p);
-    p.is_file() && (IMAGE_EXT.contains(&s.as_str()) || VIDEO_EXT.contains(&s.as_str()))
+    has_valid_ext(p) && p.is_file()
 }
 
 fn not_valid(wall: &Path) -> Stop {
     fail(format!("\"{}\" is not a valid image or video", wall.display()))
 }
 
+/// Cached wallpaper metadata returned by [`fill_cache`], carrying any in-memory thumbnail/smart
+/// result from a cold fill so callers don't immediately re-read and re-decode `thumbnail.jpg`.
+struct CachedWall {
+    dir: PathBuf,
+    thumb_rgb: Option<RgbImage>,
+    thumb_hash: Option<String>,
+    smart: Option<(String, String)>,
+}
+
 /// The wallpaper's cache dir, holding its thumbnail and smart.json, filling in whatever is missing.
 /// Animated wallpapers go by their first frame.
-fn cache_dir(ctx: &Ctx, wall: &Path) -> Result<PathBuf, Stop> {
+fn cache_dir(ctx: &Ctx, wall: &Path) -> Result<CachedWall, Stop> {
     fill_cache(&ctx.p.c_cache.join("wallpapers"), wall)
         .map_err(|e| fail(format!("cannot cache {}: {e}", wall.display())))
 }
 
-fn fill_cache(walls: &Path, wall: &Path) -> io::Result<PathBuf> {
+fn fill_cache(walls: &Path, wall: &Path) -> io::Result<CachedWall> {
     let cache = walls.join(hash_file_cached(&walls.with_file_name("hashes"), wall)?);
     let thumb = cache.join("thumbnail.jpg");
     // A video's entry also holds its size, for the `-r` filter. Entries from older versions lack it.
     let size_txt = cache.join("size.txt");
+    let mut encoded_jpg = None;
+    let mut thumb_hash = None;
     if !thumb.exists() || (is_video(wall) && !size_txt.exists()) {
         // As Pillow saves it: quality 75, chroma averaged over 2x2 blocks (4:2:0). That averaging
         // shifts the best colour on some wallpapers, so it matters for matching Python's picks.
-        let image = if is_video(wall) {
-            let frame = video_frame(wall)?;
-            atomic_write(&size_txt, format!("{} {}", frame.width(), frame.height()))?;
-            frame
+        let small = if is_video(wall) {
+            let (w, h, thumb_img) = video_thumbnail(wall)?;
+            atomic_write(&size_txt, format!("{w} {h}"))?;
+            thumb_img
         } else {
-            decode(wall)?
+            thumbnail(decode(wall)?)
         };
-        let small = thumbnail(image);
         let mut jpg = Vec::new();
         let mut enc = Encoder::new(&mut jpg, 75);
         enc.set_sampling_factor(SamplingFactor::R_4_2_0);
         enc.set_chroma_subsampling_method(ChromaSubsamplingMethod::Average);
         let size = |n: u32| u16::try_from(n).map_err(io::Error::other);
         enc.encode(&small, size(small.width())?, size(small.height())?, ColorType::Rgb).map_err(io::Error::other)?;
-        atomic_write(&thumb, jpg)?;
+        atomic_write(&thumb, &jpg)?;
+        thumb_hash = Some(hash_bytes(&jpg));
+        encoded_jpg = Some(jpg);
     }
+    let mut thumb_rgb = None;
+    let mut smart_pair = None;
     if smart_opts(&cache).is_err() {
-        let (variant, mode) = smart(&decode(&thumb)?.into_rgb8());
+        let rgb = match &encoded_jpg {
+            Some(jpg) => {
+                image::load_from_memory_with_format(jpg, ImageFormat::Jpeg).map_err(io::Error::other)?.into_rgb8()
+            }
+            None => decode(&thumb)?.into_rgb8(),
+        };
+        let (variant, mode) = smart(&rgb);
         let mut m = Map::new();
         m.insert("variant".into(), variant.into());
         m.insert("mode".into(), mode.into());
         atomic_write(&cache.join("smart.json"), dumps(&Value::Object(m)))?;
+        smart_pair = Some((mode.to_owned(), variant.to_owned()));
+        thumb_rgb = Some(rgb);
     }
-    Ok(cache)
+    Ok(CachedWall { dir: cache, thumb_rgb, thumb_hash, smart: smart_pair })
 }
 
 fn decode(p: &Path) -> io::Result<DynamicImage> {
     ImageReader::open(p)?.with_guessed_format()?.decode().map_err(io::Error::other)
 }
 
-/// A video's first frame, piped from ffmpeg as PPM: raw pixels, so nothing is compressed only to be
-/// decoded again.
-fn video_frame(wall: &Path) -> io::Result<DynamicImage> {
+/// Parse a binary PPM (`P6`) header in place, returning `(width, height, rgb_bytes)`.
+fn parse_ppm_p6(buf: &[u8]) -> io::Result<(u32, u32, &[u8])> {
+    let mut i = 0;
+    let next_tok = |i: &mut usize| -> Option<&[u8]> {
+        loop {
+            while *i < buf.len() && buf[*i].is_ascii_whitespace() {
+                *i += 1;
+            }
+            if *i < buf.len() && buf[*i] == b'#' {
+                while *i < buf.len() && buf[*i] != b'\n' {
+                    *i += 1;
+                }
+            } else {
+                break;
+            }
+        }
+        let start = *i;
+        while *i < buf.len() && !buf[*i].is_ascii_whitespace() && buf[*i] != b'#' {
+            *i += 1;
+        }
+        (*i > start).then_some(&buf[start..*i])
+    };
+    let parse_u32 = |t: Option<&[u8]>| -> io::Result<u32> {
+        t.and_then(|b| std::str::from_utf8(b).ok())
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| io::Error::other("invalid PPM header"))
+    };
+    if next_tok(&mut i) != Some(b"P6") {
+        return Err(io::Error::other("expected P6 PPM from ffmpeg"));
+    }
+    let w = parse_u32(next_tok(&mut i))?;
+    let h = parse_u32(next_tok(&mut i))?;
+    let maxval = parse_u32(next_tok(&mut i))?;
+    if maxval != 255 || i >= buf.len() || !buf[i].is_ascii_whitespace() {
+        return Err(io::Error::other("unsupported PPM format"));
+    }
+    i += 1;
+    let pixels = &buf[i..];
+    let needed = (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(3));
+    if needed.is_none_or(|n| pixels.len() < n) {
+        return Err(io::Error::other("truncated PPM payload"));
+    }
+    Ok((w, h, pixels))
+}
+
+/// A video's first frame, piped from ffmpeg as PPM and downsampled straight from stdout without
+/// copying the full frame.
+fn video_thumbnail(wall: &Path) -> io::Result<(u32, u32, RgbImage)> {
     let o = Command::new("ffmpeg")
         // One decoder thread: the multi-threaded default decodes frames past the first
         .args(["-loglevel", "error", "-threads", "1", "-i"])
@@ -92,17 +161,15 @@ fn video_frame(wall: &Path) -> io::Result<DynamicImage> {
     if !o.status.success() {
         return Err(io::Error::other("ffmpeg failed"));
     }
-    image::load_from_memory_with_format(&o.stdout, ImageFormat::Pnm).map_err(io::Error::other)
+    let (w, h, pixels) = parse_ppm_p6(&o.stdout)?;
+    Ok((w, h, thumbnail_raw(w, h, 3, pixels)))
 }
 
-/// Pillow's `thumbnail((128, 128), NEAREST)`: fit in 128x128 keeping the aspect ratio, taking the
-/// nearest source pixel with Pillow's exact sampling positions. Samples the decoded image as is, since
-/// converting all of a 4K image to RGB first costs more than the sampling.
-fn thumbnail(img: DynamicImage) -> RgbImage {
+/// Pillow's `thumbnail((128, 128), NEAREST)` target dimensions, or `None` if already small enough.
+fn thumb_dims(w: u32, h: u32) -> Option<(u32, u32)> {
     const MAX: f64 = 128.0;
-    let (w, h) = img.dimensions();
     if f64::from(w) <= MAX && f64::from(h) <= MAX {
-        return img.into_rgb8();
+        return None;
     }
     let aspect = f64::from(w) / f64::from(h);
     // The floor or ceiling of `n` whose ratio is closer to the aspect (the floor on a tie), at least 1
@@ -114,22 +181,61 @@ fn thumbnail(img: DynamicImage) -> RgbImage {
     } else {
         (MAX as u32, round(MAX / aspect, &|n| if n == 0.0 { 0.0 } else { (aspect - MAX / n).abs() }))
     };
-    if (tw, th) == (w, h) {
-        return img.into_rgb8();
-    }
-    // ImagingScaleAffine: positions start half a step in and accumulate step by step
-    let positions = |from: u32, to: u32| -> Vec<u32> {
-        let step = f64::from(from) / f64::from(to);
-        let mut pos = step * 0.5;
-        (0..to)
-            .map(|_| {
-                let p = pos as u32;
-                pos += step;
-                p
-            })
-            .collect()
+    ((tw, th) != (w, h)).then_some((tw, th))
+}
+
+/// ImagingScaleAffine: positions start half a step in and accumulate step by step.
+fn sample_positions(from: u32, to: u32) -> Vec<u32> {
+    let step = f64::from(from) / f64::from(to);
+    let mut pos = step * 0.5;
+    (0..to)
+        .map(|_| {
+            let p = pos as u32;
+            pos += step;
+            p
+        })
+        .collect()
+}
+
+/// Nearest-neighbour thumbnail directly from raw packed RGB (`stride = 3`) or RGBA (`stride = 4`) bytes.
+fn thumbnail_raw(w: u32, h: u32, stride: usize, raw: &[u8]) -> RgbImage {
+    let Some((tw, th)) = thumb_dims(w, h) else {
+        if stride == 3 {
+            return RgbImage::from_raw(w, h, raw[..(w as usize * h as usize * 3)].to_vec()).expect("valid rgb");
+        }
+        let mut out = Vec::with_capacity(w as usize * h as usize * 3);
+        for px in raw.chunks_exact(stride) {
+            out.extend_from_slice(&px[..3]);
+        }
+        return RgbImage::from_raw(w, h, out).expect("valid rgb");
     };
-    let (xs, ys) = (positions(w, tw), positions(h, th));
+    let (xs, ys) = (sample_positions(w, tw), sample_positions(h, th));
+    let row_bytes = w as usize * stride;
+    let mut out = Vec::with_capacity(tw as usize * th as usize * 3);
+    for &y in &ys {
+        let row = &raw[y as usize * row_bytes..];
+        for &x in &xs {
+            let off = x as usize * stride;
+            out.extend_from_slice(&row[off..off + 3]);
+        }
+    }
+    RgbImage::from_raw(tw, th, out).expect("valid rgb")
+}
+
+/// Pillow's `thumbnail((128, 128), NEAREST)`: fit in 128x128 keeping the aspect ratio, taking the
+/// nearest source pixel with Pillow's exact sampling positions. Samples the decoded image as is, since
+/// converting all of a 4K image to RGB first costs more than the sampling.
+fn thumbnail(img: DynamicImage) -> RgbImage {
+    let (w, h) = img.dimensions();
+    match &img {
+        DynamicImage::ImageRgb8(b) => return thumbnail_raw(w, h, 3, b.as_raw()),
+        DynamicImage::ImageRgba8(b) => return thumbnail_raw(w, h, 4, b.as_raw()),
+        _ => {}
+    }
+    let Some((tw, th)) = thumb_dims(w, h) else {
+        return img.into_rgb8();
+    };
+    let (xs, ys) = (sample_positions(w, tw), sample_positions(h, th));
     RgbImage::from_fn(tw, th, |x, y| img.get_pixel(xs[x as usize], ys[y as usize]).to_rgb())
 }
 
@@ -137,25 +243,31 @@ fn thumbnail(img: DynamicImage) -> RgbImage {
 /// whether its average colour is light.
 fn smart(img: &RgbImage) -> (&'static str, &'static str) {
     let n = f64::from(img.width() * img.height());
-    let (mut rg, mut yb, mut sum) = (Vec::new(), Vec::new(), [0f64; 3]);
+    let (mut sum_rg, mut sum_rg2, mut sum_yb, mut sum_yb2) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    let mut sum = [0u64; 3];
     for p in img.pixels() {
-        let [r, g, b] = p.0.map(f64::from);
-        rg.push((r - g).abs());
-        yb.push((0.5 * (r + g) - b).abs());
-        for (s, v) in sum.iter_mut().zip([r, g, b]) {
-            *s += v;
-        }
+        let [r, g, b] = p.0;
+        sum[0] += u64::from(r);
+        sum[1] += u64::from(g);
+        sum[2] += u64::from(b);
+        let (rf, gf, bf) = (f64::from(r), f64::from(g), f64::from(b));
+        let rg = (rf - gf).abs();
+        let yb = (0.5 * (rf + gf) - bf).abs();
+        sum_rg += rg;
+        sum_rg2 += rg * rg;
+        sum_yb += yb;
+        sum_yb2 += yb * yb;
     }
-    let mean = |v: &[f64]| v.iter().sum::<f64>() / n;
-    let std = |v: &[f64], m: f64| (v.iter().map(|x| (x - m).powi(2)).sum::<f64>() / n).sqrt();
-    let (mean_rg, mean_yb) = (mean(&rg), mean(&yb));
-    let colourfulness = std(&rg, mean_rg).hypot(std(&yb, mean_yb)) + 0.3 * mean_rg.hypot(mean_yb);
+    let (mean_rg, mean_yb) = (sum_rg / n, sum_yb / n);
+    let std_rg = (sum_rg2 / n - mean_rg * mean_rg).max(0.0).sqrt();
+    let std_yb = (sum_yb2 / n - mean_yb * mean_yb).max(0.0).sqrt();
+    let colourfulness = std_rg.hypot(std_yb) + 0.3 * mean_rg.hypot(mean_yb);
     let variant = match colourfulness {
         c if c < 10.0 => "neutral",
         c if c < 20.0 => "content",
         _ => "tonalspot",
     };
-    let [r, g, b] = sum.map(|s| (s / n).round() as u8);
+    let [r, g, b] = sum.map(|s| (s as f64 / n).round() as u8);
     let mode = if Hct::new(Rgb::new(r, g, b)).get_tone() > 60.0 { "light" } else { "dark" };
     (variant, mode)
 }
@@ -175,11 +287,20 @@ pub fn print_colours(ctx: &mut Ctx, wall: &str, no_smart: bool) -> Result<(), St
     if !is_valid(wall) {
         return Err(not_valid(wall));
     }
-    let cache = cache_dir(ctx, wall)?;
+    let cached = cache_dir(ctx, wall)?;
     let cur = ctx.cur();
-    let (mode, variant) = if no_smart { (cur.mode.clone(), cur.variant.clone()) } else { smart_opts(&cache)? };
+    let (mode, variant) = if no_smart {
+        (cur.mode.clone(), cur.variant.clone())
+    } else if let Some(pair) = cached.smart {
+        pair
+    } else {
+        smart_opts(&cached.dir)?
+    };
     let flavour = cur.flavour.clone();
-    let thumb = cache.join("thumbnail.jpg");
+    let thumb = cached.dir.join("thumbnail.jpg");
+    ctx.thumb = thumb.clone();
+    ctx.thumb_rgb = cached.thumb_rgb;
+    ctx.thumb_hash = cached.thumb_hash;
     let colours = ctx.image_colours(&thumb, &variant, &flavour, &mode)?;
     ctx.print(Scheme { name: "dynamic".into(), flavour, mode, variant, colours, notify: false }.to_json());
     Ok(())
@@ -193,23 +314,35 @@ pub struct WallSet {
 
 /// `set_wallpaper`, up to (not including) `apply_colours`.
 pub fn set(ctx: &mut Ctx, wall: &Path, no_smart: bool) -> Result<WallSet, Stop> {
+    set_with_cache(ctx, wall, no_smart, None)
+}
+
+fn set_with_cache(ctx: &mut Ctx, wall: &Path, no_smart: bool, pre_cached: Option<CachedWall>) -> Result<WallSet, Stop> {
     // Path.resolve(): a path that doesn't resolve isn't a valid wallpaper either
     let wall = fs::canonicalize(wall).map_err(|_| not_valid(wall))?;
     if !is_valid(&wall) {
         return Err(not_valid(&wall));
     }
     let wall_str = wall.to_str().ok_or_else(|| fail(format!("{} is not UTF-8", wall.display())))?.to_owned();
-    let cache = cache_dir(ctx, &wall)?;
+    let cached = match pre_cached {
+        Some(c) => c,
+        None => cache_dir(ctx, &wall)?,
+    };
     let dir = ctx.p.wall_dir();
     ctx.effects.push(Effect::Text(dir.join("path.txt"), wall_str.clone()));
     ctx.effects.push(Effect::Link(dir.join("current"), wall.clone()));
-    let thumb = cache.join("thumbnail.jpg");
+    let thumb = cached.dir.join("thumbnail.jpg");
     ctx.effects.push(Effect::Link(dir.join("thumbnail.jpg"), thumb.clone()));
     ctx.thumb = thumb.clone();
+    ctx.thumb_rgb = cached.thumb_rgb;
+    ctx.thumb_hash = cached.thumb_hash;
 
     ctx.load_scheme()?;
     if ctx.cur().name == "dynamic" && !no_smart {
-        let (mode, variant) = smart_opts(&cache)?;
+        let (mode, variant) = match cached.smart {
+            Some(pair) => pair,
+            None => smart_opts(&cached.dir)?,
+        };
         ctx.set_mode(&mode)?;
         ctx.set_variant(&variant)?;
     }
@@ -218,15 +351,17 @@ pub fn set(ctx: &mut Ctx, wall: &Path, no_smart: bool) -> Result<WallSet, Stop> 
 }
 
 /// `get_size` for the size filter. None means Python's check_wall would return False.
-fn size(walls: &Path, wall: &Path) -> Option<(i64, i64)> {
+/// For videos, also returns the [`CachedWall`] so `wallpaper -r` doesn't fill the cache twice.
+fn size(walls: &Path, wall: &Path) -> Option<(i64, i64, Option<CachedWall>)> {
     if !is_video(wall) {
-        return imagesize::size(wall).ok().map(|s| (s.width as i64, s.height as i64));
+        return imagesize::size(wall).ok().map(|s| (s.width as i64, s.height as i64, None));
     }
     // A video's size is saved with its thumbnail. Both come from its first frame, which a video
     // that fits needs anyway.
-    let text = fs::read_to_string(fill_cache(walls, wall).ok()?.join("size.txt")).ok()?;
+    let cached = fill_cache(walls, wall).ok()?;
+    let text = fs::read_to_string(cached.dir.join("size.txt")).ok()?;
     let (w, h) = text.split_once(' ')?;
-    Some((w.parse().ok()?, h.parse().ok()?))
+    Some((w.parse().ok()?, h.parse().ok()?, Some(cached)))
 }
 
 /// `directory.rglob("*")` filtered by `is_valid_wallpaper`: symlinked files count, symlinked dirs aren't entered.
@@ -235,10 +370,13 @@ fn find_walls(dir: &Path, walls: &mut Vec<PathBuf>) {
         return;
     };
     for e in entries.flatten() {
+        let Ok(ft) = e.file_type() else {
+            continue;
+        };
         let p = e.path();
-        if e.file_type().is_ok_and(|t| t.is_dir()) {
+        if ft.is_dir() {
             find_walls(&p, walls);
-        } else if is_valid(&p) {
+        } else if has_valid_ext(&p) && (ft.is_file() || (ft.is_symlink() && p.is_file())) {
             walls.push(p);
         }
     }
@@ -274,8 +412,14 @@ pub fn random(ctx: &mut Ctx, a: &RandomArgs) -> Result<WallSet, Stop> {
         }
     }
     let cache = ctx.p.c_cache.join("wallpapers");
-    let fits = |wall: &Path| {
-        min.is_none_or(|(min_w, min_h)| size(&cache, wall).is_some_and(|(w, h)| w as f64 >= min_w && h as f64 >= min_h))
+    let check_fit = |wall: &Path| -> Option<Option<CachedWall>> {
+        match min {
+            None => Some(None),
+            Some((min_w, min_h)) => {
+                let (w, h, cached) = size(&cache, wall)?;
+                (w as f64 >= min_w && h as f64 >= min_h).then_some(cached)
+            }
+        }
     };
     let last = match fs::read_to_string(ctx.p.wall_dir().join("path.txt")) {
         Ok(last) => Some(PathBuf::from(last)),
@@ -289,13 +433,13 @@ pub fn random(ctx: &mut Ctx, a: &RandomArgs) -> Result<WallSet, Stop> {
         let wall = walls.swap_remove(rand_below(walls.len()));
         if last.as_ref() == Some(&wall) {
             current = Some(wall);
-        } else if fits(&wall) {
-            return set(ctx, &wall, a.no_smart);
+        } else if let Some(cached) = check_fit(&wall) {
+            return set_with_cache(ctx, &wall, a.no_smart, cached);
         }
     }
     // Python's own `except ValueError` swallows "Only valid wallpaper is current", then
     // random.choice([]) raises IndexError
-    Err(fail(if current.is_some_and(|w| fits(&w)) {
+    Err(fail(if current.is_some_and(|w| check_fit(&w).is_some()) {
         "Cannot choose from an empty sequence"
     } else {
         "No valid wallpapers found"

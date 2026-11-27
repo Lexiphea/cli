@@ -3,20 +3,36 @@
 //! harmonised to it.
 
 use crate::scheme::as_colours;
-use crate::util::{Colours, atomic_write, dumps, hash_file};
+use crate::util::{Colours, atomic_write, dumps_map, hash_file};
+use image::RgbImage;
 use material_colors::blend::cam16_ucs;
 use material_colors::color::Rgb;
 use material_colors::dynamic_color::{DynamicScheme, Platform, Role, SpecVersion, Variant};
 use material_colors::hct::Hct;
 use material_colors::quantize::{Quantizer, QuantizerCelebi};
-use serde_json::Value;
 use std::fs;
 use std::io;
 use std::path::Path;
 
 /// The cached scheme for `image`, generating (and caching) it on a miss.
-pub fn for_image(c_cache: &Path, image: &Path, variant: &str, flavour: &str, mode: &str) -> io::Result<Colours> {
-    let base = c_cache.join("schemes").join(hash_file(image)?);
+pub fn for_image(
+    c_cache: &Path,
+    image: &Path,
+    variant: &str,
+    flavour: &str,
+    mode: &str,
+    decoded: Option<&RgbImage>,
+    known_hash: Option<&str>,
+) -> io::Result<Colours> {
+    let hash_owned;
+    let hash = match known_hash {
+        Some(h) => h,
+        None => {
+            hash_owned = hash_file(image)?;
+            &hash_owned
+        }
+    };
+    let base = c_cache.join("schemes").join(hash);
     let cache = base.join(variant).join(flavour).join(mode).with_extension("json");
     if let Some(c) = fs::read_to_string(&cache).ok().and_then(|t| serde_json::from_str(&t).ok()).and_then(as_colours) {
         return Ok(c);
@@ -25,14 +41,21 @@ pub fn for_image(c_cache: &Path, image: &Path, variant: &str, flavour: &str, mod
     let primary = match fs::read_to_string(&score).ok().and_then(|t| t.trim().parse::<u32>().ok()) {
         Some(argb) => Hct::new(Rgb::from_u32(argb)),
         None => {
-            let pixels = image::open(image).map_err(io::Error::other)?.to_rgb8();
+            let owned;
+            let pixels = match decoded {
+                Some(p) => p,
+                None => {
+                    owned = image::open(image).map_err(io::Error::other)?.into_rgb8();
+                    &owned
+                }
+            };
             let primary = best_colour(pixels.pixels().map(|p| Rgb::new(p[0], p[1], p[2])).collect());
             atomic_write(&score, Rgb::from(primary).as_argb_u32().to_string())?;
             primary
         }
     };
     let colours = scheme(primary, variant, flavour, mode == "light");
-    atomic_write(&cache, dumps(&Value::Object(colours.clone())))?;
+    atomic_write(&cache, dumps_map(&colours))?;
     Ok(colours)
 }
 
@@ -202,12 +225,16 @@ const DARK_NAMED: [u32; 14] = [
     0xf5e0dc, 0xf2cdcd, 0xf5c2e7, 0xcba6f7, 0xf38ba8, 0xeba0ac, 0xfab387, 0xf9e2af, 0xa6e3a1, 0x94e2d5, 0x89dceb,
     0x74c7ec, 0x89b4fa, 0xb4befe,
 ];
-const KDE: [(&str, u32); 5] = [
-    ("klink", 0x2980b9),
-    ("kvisited", 0x9b59b6),
-    ("knegative", 0xda4453),
-    ("kneutral", 0xf67400),
-    ("kpositive", 0x27ae60),
+const TERM_NAMES: [&str; 16] = [
+    "term0", "term1", "term2", "term3", "term4", "term5", "term6", "term7", "term8", "term9", "term10", "term11",
+    "term12", "term13", "term14", "term15",
+];
+const KDE: [(&str, &str, u32); 5] = [
+    ("klink", "klinkSelection", 0x2980b9),
+    ("kvisited", "kvisitedSelection", 0x9b59b6),
+    ("knegative", "knegativeSelection", 0xda4453),
+    ("kneutral", "kneutralSelection", 0xf67400),
+    ("kpositive", "kpositiveSelection", 0x27ae60),
 ];
 
 fn hct(rgb: u32) -> Hct {
@@ -249,25 +276,36 @@ fn harmonize(from: Hct, to: Hct, tone_boost: f64) -> Hct {
     Hct::from(sanitize(a + rotation * direction), from.get_chroma(), from.get_tone() * (1.0 + tone_boost))
 }
 
-/// An insertion-ordered name -> colour list, like the Python dict.
-struct Named(Vec<(String, Hct)>);
+/// An insertion-ordered name -> colour list, like the Python dict, with static keys and no O(N^2) inserts.
+struct Named(Vec<(&'static str, Hct)>);
 
 impl Named {
     fn get(&self, name: &str) -> Hct {
-        self.0.iter().find(|(n, _)| n == name).expect("known colour").1
+        self.0.iter().find(|(n, _)| *n == name).expect("known colour").1
     }
 
-    fn set(&mut self, name: &str, c: Hct) {
-        match self.0.iter_mut().find(|(n, _)| n == name) {
-            Some(e) => e.1 = c,
-            None => self.0.push((name.to_owned(), c)),
-        }
+    fn push(&mut self, name: &'static str, c: Hct) {
+        self.0.push((name, c));
     }
 
     fn update(&mut self, name: &str, f: impl FnOnce(Hct) -> Hct) {
-        let c = f(self.get(name));
-        self.set(name, c);
+        let entry = self.0.iter_mut().find(|(n, _)| *n == name).expect("known colour");
+        entry.1 = f(entry.1);
     }
+}
+
+fn hex6(rgb: u32) -> String {
+    const LUT: &[u8; 16] = b"0123456789abcdef";
+    let bytes = [
+        LUT[((rgb >> 20) & 0xf) as usize],
+        LUT[((rgb >> 16) & 0xf) as usize],
+        LUT[((rgb >> 12) & 0xf) as usize],
+        LUT[((rgb >> 8) & 0xf) as usize],
+        LUT[((rgb >> 4) & 0xf) as usize],
+        LUT[(rgb & 0xf) as usize],
+    ];
+    // SAFETY: LUT contains only ASCII hex digits
+    unsafe { String::from_utf8_unchecked(bytes.to_vec()) }
 }
 
 /// `generator.gen_scheme`.
@@ -287,25 +325,31 @@ fn scheme(primary: Hct, variant: &str, flavour: &str, light: bool) -> Colours {
     // As in Python: spec 2025, which only Expressive, Vibrant, TonalSpot and Neutral use; the rest
     // fall back to 2021
     let s = DynamicScheme::from_spec(primary, v, !light, Some(0.0), Platform::Phone, SpecVersion::Spec2025);
-    let mut c = Named(MATERIAL.iter().map(|(n, role)| ((*n).to_owned(), role.color().get_hct(&s))).collect());
+    let mut entries = Vec::with_capacity(116);
+    for (n, role) in MATERIAL {
+        entries.push((n, role.color().get_hct(&s)));
+    }
+    let mut c = Named(entries);
     for (old, new) in ALIASES {
-        c.set(old, c.get(new));
+        c.push(old, c.get(new));
     }
 
     let key = c.get("primary_paletteKeyColor");
     let fit = |hct: Hct, boost: f64| if mono { grayscale(hct, light) } else { harmonize(hct, key, boost) };
+    let term_start = c.0.len();
     for (i, rgb) in (if light { LIGHT_TERM } else { DARK_TERM }).into_iter().enumerate() {
         let boost = if i < 8 { 0.35 } else { 0.2 };
-        c.set(&format!("term{i}"), fit(hct(rgb), if light { -boost } else { boost }));
+        c.push(TERM_NAMES[i], fit(hct(rgb), if light { -boost } else { boost }));
     }
     for (name, rgb) in NAMED.iter().zip(if light { LIGHT_NAMED } else { DARK_NAMED }) {
-        c.set(name, fit(hct(rgb), if light { -0.2 } else { 0.05 }));
+        c.push(name, fit(hct(rgb), if light { -0.2 } else { 0.05 }));
     }
     let (primary, selection) = (c.get("primary"), c.get("onPrimaryFixedVariant"));
-    for (name, rgb) in KDE {
+    for (name, sel_name, rgb) in KDE {
+        let base = hct(rgb);
         let gray = |h: Hct| if mono { grayscale(h, light) } else { h };
-        c.set(name, gray(harmonize(hct(rgb), primary, 0.1)));
-        c.set(&format!("{name}Selection"), gray(harmonize(hct(rgb), selection, 0.1)));
+        c.push(name, gray(harmonize(base, primary, 0.1)));
+        c.push(sel_name, gray(harmonize(base, selection, 0.1)));
     }
 
     if variant == "neutral" {
@@ -328,19 +372,20 @@ fn scheme(primary: Hct, variant: &str, flavour: &str, light: bool) -> Colours {
     let hard = flavour == "hard";
     let soften = |h: Hct, dark: f64| if light { lighten(h, 0.4) } else { darken(h, dark) };
     if hard {
-        let surfaces: Vec<String> =
-            c.0.iter().map(|(n, _)| n.clone()).filter(|n| n == "background" || n.starts_with("surface")).collect();
-        for name in surfaces {
-            c.update(&name, |h| soften(h, 0.8));
+        for (n, h) in &mut c.0 {
+            if *n == "background" || n.starts_with("surface") {
+                *h = soften(*h, 0.8);
+            }
         }
-        c.update("term0", |h| soften(h, 0.9));
+        c.0[term_start].1 = soften(c.0[term_start].1, 0.9);
     }
 
     // Deprecated names
-    c.set("text", c.get("onBackground"));
-    c.set("subtext1", c.get("onSurfaceVariant"));
-    c.set("subtext0", c.get("outline"));
-    let (surface, outline) = (c.get("surface"), c.get("outline"));
+    let (on_bg, on_surf_var, outline, surface) =
+        (c.get("onBackground"), c.get("onSurfaceVariant"), c.get("outline"), c.get("surface"));
+    c.push("text", on_bg);
+    c.push("subtext1", on_surf_var);
+    c.push("subtext0", outline);
     for (name, w) in [
         ("overlay2", 0.86),
         ("overlay1", 0.71),
@@ -349,22 +394,17 @@ fn scheme(primary: Hct, variant: &str, flavour: &str, light: bool) -> Colours {
         ("surface1", 0.29),
         ("surface0", 0.14),
     ] {
-        c.set(name, mix(surface, outline, w));
+        let mixed = mix(surface, outline, w);
+        c.push(name, if hard { soften(mixed, 0.8) } else { mixed });
     }
-    c.set("base", surface);
-    c.set("mantle", darken(surface, 0.03));
-    c.set("crust", darken(surface, 0.05));
-    if hard {
-        for name in ["base", "mantle", "crust"] {
-            c.update(name, |h| soften(h, 0.9));
-        }
-        for i in 0..3 {
-            c.update(&format!("overlay{i}"), |h| soften(h, 0.8));
-            c.update(&format!("surface{i}"), |h| soften(h, 0.8));
-        }
+    for (name, h) in [("base", surface), ("mantle", darken(surface, 0.03)), ("crust", darken(surface, 0.05))] {
+        c.push(name, if hard { soften(h, 0.9) } else { h });
     }
 
-    let mut out: Colours = c.0.into_iter().map(|(n, h)| (n, format!("{:06x}", Rgb::from(h).as_u32()).into())).collect();
+    let mut out = Colours::with_capacity(c.0.len() + 4);
+    for (n, h) in c.0 {
+        out.insert(n.to_owned(), hex6(Rgb::from(h).as_u32()).into());
+    }
     let success: [(&str, &str); 4] = if light {
         [
             ("success", "4F6354"),

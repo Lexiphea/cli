@@ -7,6 +7,7 @@ use crate::colours;
 use crate::util::{
     Colours, Paths, char_slice, dump_map, dump_str, dumps_map, py_int16, py_repr_list, rand_below, read_text,
 };
+use image::RgbImage;
 use serde_json::Value;
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
@@ -81,6 +82,9 @@ pub struct Ctx {
     scheme: Option<Scheme>,
     /// The thumbnail dynamic colours come from (`wallpaper/thumbnail.jpg`, or the one `wallpaper -f` is about to link)
     pub thumb: PathBuf,
+    /// Decoded `thumb` pixels and hash when already in memory from a cold cache fill, to avoid re-reading/decoding.
+    pub thumb_rgb: Option<RgbImage>,
+    pub thumb_hash: Option<String>,
     pub effects: Vec<Effect>,
     /// `theme.lock`, held from [`Ctx::lock`] until the process exits
     lock: Option<File>,
@@ -238,7 +242,7 @@ fn pick(v: &[String]) -> Result<String, Stop> {
 impl Ctx {
     pub fn new(p: Paths) -> Self {
         let thumb = p.wall_dir().join("thumbnail.jpg");
-        Ctx { p, scheme: None, thumb, effects: Vec::new(), lock: None }
+        Ctx { p, scheme: None, thumb, thumb_rgb: None, thumb_hash: None, effects: Vec::new(), lock: None }
     }
 
     /// Wait for any other command changing the scheme or wallpaper to finish, so that the state
@@ -322,7 +326,10 @@ impl Ctx {
 
     /// `material.get_colours_for_image`: the dynamic scheme for a thumbnail, cached.
     pub fn image_colours(&self, image: &Path, variant: &str, flavour: &str, mode: &str) -> Result<Colours, Stop> {
-        colours::for_image(&self.p.c_cache, image, variant, flavour, mode).map_err(|e| match e.kind() {
+        let same = image == self.thumb;
+        let decoded = same.then_some(self.thumb_rgb.as_ref()).flatten();
+        let hash = same.then_some(self.thumb_hash.as_deref()).flatten();
+        colours::for_image(&self.p.c_cache, image, variant, flavour, mode, decoded, hash).map_err(|e| match e.kind() {
             io::ErrorKind::NotFound => Stop::Missing,
             _ => fail(format!("cannot generate colours for {}: {e}", image.display())),
         })
