@@ -1,7 +1,7 @@
 //! `caelestia shell`: start, stop or message the Quickshell config through `qs`.
 
 use crate::scheme::{Stop, fail};
-use crate::util::{Paths, warn};
+use crate::util::{Paths, kill_pid, pid_alive, warn};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::process::CommandExt;
@@ -95,15 +95,16 @@ fn instance_pids() -> Result<Vec<u64>, Stop> {
     Ok(list.iter().filter_map(|i| i["pid"].as_u64()).collect())
 }
 
-fn wait_for_exit(timeout: Duration) -> Result<bool, Stop> {
+fn wait_for_exit(pids: &[u64], timeout: Duration) -> Result<bool, Stop> {
     let end = Instant::now() + timeout;
     while Instant::now() < end {
-        if instance_pids()?.is_empty() {
+        // Avoid spawning `qs list -j` while any known PID is still alive.
+        if pids.iter().all(|&pid| i32::try_from(pid).is_ok_and(|p| !pid_alive(p))) && instance_pids()?.is_empty() {
             return Ok(true);
         }
-        sleep(Duration::from_millis(100));
+        sleep(Duration::from_millis(15));
     }
-    Ok(false)
+    Ok(instance_pids()?.is_empty())
 }
 
 fn stop_instances() -> Result<(), Stop> {
@@ -113,15 +114,23 @@ fn stop_instances() -> Result<(), Stop> {
     }
     // Without `--pid`, `qs kill` only kills one instance. A failed kill is fine: the force kill
     // below catches any instance that doesn't go away.
-    for pid in pids {
+    for &pid in &pids {
         let _ = qs().args(["kill", "--pid", &pid.to_string()]).stdout(Stdio::null()).status();
     }
-    if wait_for_exit(Duration::from_secs(5))? {
+    if wait_for_exit(&pids, Duration::from_secs(5))? {
         return Ok(());
     }
     warn("shell did not exit gracefully, killing");
-    for pid in instance_pids()? {
-        let _ = Command::new("kill").args(["-KILL", &pid.to_string()]).stderr(Stdio::null()).status();
+    const SIGKILL: i32 = 9;
+    let remaining = instance_pids()?;
+    for &pid in &remaining {
+        if let Ok(p) = i32::try_from(pid) {
+            kill_pid(p, SIGKILL);
+        }
     }
-    if wait_for_exit(Duration::from_secs(2))? { Ok(()) } else { Err(fail("an instance of the shell is still running")) }
+    if wait_for_exit(&remaining, Duration::from_secs(2))? {
+        Ok(())
+    } else {
+        Err(fail("an instance of the shell is still running"))
+    }
 }

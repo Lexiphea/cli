@@ -445,8 +445,113 @@ pub fn truthy(v: &Value) -> bool {
     }
 }
 
+/// Send a POSIX signal to `pid`. Returns whether `kill(2)` succeeded.
+pub fn kill_pid(pid: i32, sig: i32) -> bool {
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    // SAFETY: kill(2) is a plain libc syscall with no Rust invariants.
+    unsafe { kill(pid, sig) == 0 }
+}
+
+/// Whether `pid` is still a live (non-zombie) process.
+pub fn pid_alive(pid: i32) -> bool {
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    const EPERM: i32 = 1;
+    // SAFETY: signal 0 only checks process existence without delivering a signal.
+    let exists = unsafe { kill(pid, 0) == 0 } || io::Error::last_os_error().raw_os_error() == Some(EPERM);
+    if !exists {
+        return false;
+    }
+    // Treat zombies as exited: `/proc/<pid>/stat` has `) Z ` after the comm field.
+    let Ok(stat) = fs::read(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    !stat.iter().rposition(|&b| b == b')').is_some_and(|i| stat.get(i + 2) == Some(&b'Z'))
+}
+
+/// Find live PIDs whose `/proc/<pid>/cmdline` `argv[0]` basename equals `name` (skipping self).
+pub fn pids_by_name(name: &str) -> Vec<i32> {
+    let self_pid = process::id() as i32;
+    let target = name.as_bytes();
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    let mut pids = Vec::new();
+    for e in entries.flatten() {
+        let fname = e.file_name();
+        let Some(pid) = fname.to_str().and_then(|s| s.parse::<i32>().ok()) else {
+            continue;
+        };
+        if pid == self_pid {
+            continue;
+        }
+        let Ok(cmdline) = fs::read(e.path().join("cmdline")) else {
+            continue;
+        };
+        let argv0 = cmdline.split(|&b| b == 0).next().unwrap_or_default();
+        let base = argv0.rsplit(|&b| b == b'/').next().unwrap_or(argv0);
+        if base == target {
+            pids.push(pid);
+        }
+    }
+    pids
+}
+
+/// Local wall-clock timestamp formatted as `YYYYMMDD_HH-MM-SS` (matching `date +%Y%m%d_%H-%M-%S`),
+/// via libc `time`/`localtime_r`/`strftime` without spawning `date`.
+pub fn local_timestamp() -> io::Result<String> {
+    use std::ffi::c_char;
+    unsafe extern "C" {
+        fn time(tloc: *mut i64) -> i64;
+        fn localtime_r(timep: *const i64, result: *mut u8) -> *mut u8;
+        fn strftime(s: *mut c_char, max: usize, format: *const c_char, tm: *const u8) -> usize;
+    }
+    // Opaque aligned storage larger than `struct tm` on all Linux targets (56 bytes on x86_64 glibc).
+    let mut tm = [0u64; 16];
+    let mut buf = [0u8; 32];
+    // SAFETY: libc initializes `tm` via `localtime_r` and writes a NUL-terminated string into `buf`.
+    let n = unsafe {
+        let now = time(std::ptr::null_mut());
+        if localtime_r(&now, tm.as_mut_ptr().cast()).is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        strftime(buf.as_mut_ptr().cast(), buf.len(), c"%Y%m%d_%H-%M-%S".as_ptr(), tm.as_ptr().cast())
+    };
+    if n == 0 {
+        return Err(io::Error::other("strftime failed"));
+    }
+    String::from_utf8(buf[..n].to_vec()).map_err(io::Error::other)
+}
+
 /// UTF-8 file name of a path, as Python would give it (non-UTF-8 names aren't supported).
 pub fn file_name(p: &Path) -> Option<&str> {
     p.file_name().and_then(OsStr::to_str)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_timestamp_matches_date_format() {
+        let ts = local_timestamp().expect("timestamp");
+        // YYYYMMDD_HH-MM-SS (17 ASCII bytes)
+        assert_eq!(ts.len(), 17);
+        assert_eq!(&ts[8..9], "_");
+        assert_eq!(&ts[11..12], "-");
+        assert_eq!(&ts[14..15], "-");
+        assert!(ts.bytes().enumerate().all(|(i, b)| matches!(i, 8 | 11 | 14) || b.is_ascii_digit()));
+    }
+
+    #[test]
+    fn pid_alive_self_and_reaped_child() {
+        assert!(pid_alive(process::id() as i32));
+        let mut child = Command::new("/usr/bin/true").spawn().expect("spawn true");
+        let pid = child.id() as i32;
+        let _ = child.wait();
+        assert!(!pid_alive(pid));
+    }
+}

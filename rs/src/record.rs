@@ -2,7 +2,7 @@
 
 use crate::scheme::{Stop, fail};
 use crate::theme::Config;
-use crate::util::{Paths, hypr_json, new_session, notify};
+use crate::util::{Paths, hypr_json, kill_pid, local_timestamp, new_session, notify, pid_alive, pids_by_name};
 use serde_json::Value;
 use std::env;
 use std::fs;
@@ -28,23 +28,17 @@ pub struct Args {
     pub clipboard: bool,
 }
 
-fn quiet(cmd: &mut Command) -> bool {
-    cmd.stdout(Stdio::null()).status().is_ok_and(|s| s.success())
-}
-
-fn running() -> bool {
-    quiet(Command::new("pidof").arg(RECORDER))
-}
-
 pub fn run(p: &Paths, a: &Args) -> Result<(), Stop> {
+    const SIGUSR2: i32 = 12;
     let state = p.c_state.join("record");
     if a.pause {
-        quiet(Command::new("pkill").args(["-USR2", "-f", RECORDER]));
+        for pid in pids_by_name(RECORDER) {
+            kill_pid(pid, SIGUSR2);
+        }
         Ok(())
-    } else if running() {
-        stop(p, a, &state).map_err(|e| fail(e.to_string()))
     } else {
-        start(p, a, &state)
+        let pids = pids_by_name(RECORDER);
+        if !pids.is_empty() { stop(p, a, &state, &pids).map_err(|e| fail(e.to_string())) } else { start(p, a, &state) }
     }
 }
 
@@ -199,16 +193,19 @@ fn file_uri(p: &Path) -> String {
     s
 }
 
-fn stop(p: &Paths, a: &Args, state: &Path) -> io::Result<()> {
-    quiet(Command::new("pkill").args(["-f", RECORDER]));
+fn stop(p: &Paths, a: &Args, state: &Path, pids: &[i32]) -> io::Result<()> {
+    const SIGTERM: i32 = 15;
+    for &pid in pids {
+        kill_pid(pid, SIGTERM);
+    }
     // Wait for the recorder to finish writing, or the file is corrupt
-    while running() {
-        sleep(Duration::from_millis(100));
+    while pids.iter().any(|&pid| pid_alive(pid)) {
+        sleep(Duration::from_millis(15));
     }
 
-    let stamp = Command::new("date").arg("+%Y%m%d_%H-%M-%S").output()?;
+    let stamp = local_timestamp()?;
     let dir = recordings_dir(p);
-    let path = dir.join(format!("recording_{}.mp4", String::from_utf8_lossy(&stamp.stdout).trim()));
+    let path = dir.join(format!("recording_{stamp}.mp4"));
     fs::create_dir_all(&dir)?;
     let recording = state.join("recording.mp4");
     if let Err(e) = fs::rename(&recording, &path) {
