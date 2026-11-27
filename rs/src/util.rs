@@ -2,16 +2,19 @@
 
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
+use std::cell::Cell;
 use std::collections::hash_map::RandomState;
 use std::env;
 use std::ffi::OsStr;
+use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::hash::BuildHasher;
 use std::io::{self, IsTerminal, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{self, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 /// A colour scheme's colours: name -> hex, in file order. Values are always strings.
@@ -101,16 +104,37 @@ pub fn flush_out() {
 
 /// `json.dumps(v)`: `", "` and `": "` separators, `ensure_ascii`, insertion order.
 pub fn dumps(v: &Value) -> String {
-    let mut s = String::new();
+    let mut s = String::with_capacity(256);
     dump(v, &mut s);
     s
+}
+
+pub fn dumps_map(m: &Map<String, Value>) -> String {
+    let mut s = String::with_capacity(m.len() * 28 + 2);
+    dump_map(m, &mut s);
+    s
+}
+
+pub fn dump_map(m: &Map<String, Value>, s: &mut String) {
+    s.push('{');
+    for (i, (k, x)) in m.iter().enumerate() {
+        if i > 0 {
+            s.push_str(", ");
+        }
+        dump_str(k, s);
+        s.push_str(": ");
+        dump(x, s);
+    }
+    s.push('}');
 }
 
 fn dump(v: &Value, s: &mut String) {
     match v {
         Value::Null => s.push_str("null"),
         Value::Bool(b) => s.push_str(if *b { "true" } else { "false" }),
-        Value::Number(n) => s.push_str(&n.to_string()),
+        Value::Number(n) => {
+            let _ = write!(s, "{n}");
+        }
         Value::String(x) => dump_str(x, s),
         Value::Array(a) => {
             s.push('[');
@@ -122,40 +146,66 @@ fn dump(v: &Value, s: &mut String) {
             }
             s.push(']');
         }
-        Value::Object(m) => {
-            s.push('{');
-            for (i, (k, x)) in m.iter().enumerate() {
-                if i > 0 {
-                    s.push_str(", ");
-                }
-                dump_str(k, s);
-                s.push_str(": ");
-                dump(x, s);
-            }
-            s.push('}');
-        }
+        Value::Object(m) => dump_map(m, s),
     }
 }
 
-fn dump_str(x: &str, s: &mut String) {
+pub fn dump_str(x: &str, s: &mut String) {
     s.push('"');
-    for c in x.chars() {
-        match c {
-            '"' => s.push_str("\\\""),
-            '\\' => s.push_str("\\\\"),
-            '\n' => s.push_str("\\n"),
-            '\r' => s.push_str("\\r"),
-            '\t' => s.push_str("\\t"),
-            '\x08' => s.push_str("\\b"),
-            '\x0c' => s.push_str("\\f"),
-            ' '..='~' => s.push(c),
+    let bytes = x.as_bytes();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if (0x20..=0x7e).contains(&b) && b != b'"' && b != b'\\' {
+            i += 1;
+            continue;
+        }
+        if i > start {
+            s.push_str(&x[start..i]);
+        }
+        match b {
+            b'"' => {
+                s.push_str("\\\"");
+                i += 1;
+            }
+            b'\\' => {
+                s.push_str("\\\\");
+                i += 1;
+            }
+            b'\n' => {
+                s.push_str("\\n");
+                i += 1;
+            }
+            b'\r' => {
+                s.push_str("\\r");
+                i += 1;
+            }
+            b'\t' => {
+                s.push_str("\\t");
+                i += 1;
+            }
+            0x08 => {
+                s.push_str("\\b");
+                i += 1;
+            }
+            0x0c => {
+                s.push_str("\\f");
+                i += 1;
+            }
             _ => {
+                let c = x[i..].chars().next().expect("valid utf-8");
                 let mut buf = [0u16; 2];
                 for u in c.encode_utf16(&mut buf) {
-                    s.push_str(&format!("\\u{u:04x}"));
+                    let _ = write!(s, "\\u{u:04x}");
                 }
+                i += c.len_utf8();
             }
         }
+        start = i;
+    }
+    if start < bytes.len() {
+        s.push_str(&x[start..]);
     }
     s.push('"');
 }
@@ -214,40 +264,44 @@ pub fn read_text(p: &Path) -> io::Result<String> {
     Ok(if s.contains('\r') { s.replace("\r\n", "\n").replace('\r', "\n") } else { s })
 }
 
-/// A random u64 from std's per-process random hasher keys; no RNG crate needed.
+/// Fast xorshift64* PRNG seeded once per thread from std's random hasher keys; no RNG crate needed.
 fn rand_u64() -> u64 {
-    RandomState::new().hash_one(0u8)
+    thread_local! {
+        static STATE: Cell<u64> = Cell::new(RandomState::new().hash_one(0u8).max(1));
+    }
+    STATE.with(|s| {
+        let mut x = s.get();
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        s.set(x);
+        x.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    })
 }
 
 pub fn rand_below(n: usize) -> usize {
     (rand_u64() % n as u64) as usize
 }
 
-/// `tempfile`'s 8-character random names.
-fn rand_name() -> String {
-    const CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789_";
-    let mut x = rand_u64();
-    (0..8)
-        .map(|_| {
-            let c = CHARS[(x % CHARS.len() as u64) as usize] as char;
-            x /= CHARS.len() as u64;
-            c
-        })
-        .collect()
-}
-
-/// `paths.atomic_write`: a 0600 `tmpXXXXXXXX` file in the same dir, renamed over `path`.
+/// `paths.atomic_write`: a 0600 temporary file in the same dir, renamed over `path`.
 pub fn atomic_write(path: &Path, content: impl AsRef<[u8]>) -> io::Result<()> {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     let dir = match path.parent() {
         Some(d) if !d.as_os_str().is_empty() => d,
         _ => Path::new("."),
     };
-    fs::create_dir_all(dir)?;
+    let pid = process::id();
+    let mut created_dir = false;
     let (tmp, mut f) = loop {
-        let tmp = dir.join(format!("tmp{}", rand_name()));
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = dir.join(format!("tmp.{pid}.{seq}"));
         match OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp) {
             Ok(f) => break (tmp, f),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !created_dir => {
+                fs::create_dir_all(dir)?;
+                created_dir = true;
+            }
             Err(e) => return Err(e),
         }
     };
@@ -262,7 +316,7 @@ pub fn atomic_write(path: &Path, content: impl AsRef<[u8]>) -> io::Result<()> {
 pub fn hash_file(p: &Path) -> io::Result<String> {
     let mut f = File::open(p)?;
     let mut h = Sha256::new();
-    let mut buf = vec![0u8; 1 << 18];
+    let mut buf = [0u8; 32768];
     loop {
         let n = f.read(&mut buf)?;
         if n == 0 {
@@ -274,7 +328,14 @@ pub fn hash_file(p: &Path) -> io::Result<String> {
 }
 
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    const LUT: &[u8; 16] = b"0123456789abcdef";
+    let mut out = Vec::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(LUT[(b >> 4) as usize]);
+        out.push(LUT[(b & 0x0f) as usize]);
+    }
+    // SAFETY: LUT contains only ASCII hex digits
+    unsafe { String::from_utf8_unchecked(out) }
 }
 
 /// `hash_file`, remembered in `memo` (one small file per path) until the file's inode, size, mtime or
@@ -384,3 +445,4 @@ pub fn truthy(v: &Value) -> bool {
 pub fn file_name(p: &Path) -> Option<&str> {
     p.file_name().and_then(OsStr::to_str)
 }
+

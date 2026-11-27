@@ -4,9 +4,12 @@
 //! notifications and prints are recorded as [`Effect`]s and run once the plan finished.
 
 use crate::colours;
-use crate::util::{Colours, Paths, char_slice, dumps, file_name, py_int16, py_repr_list, rand_below, read_text};
-use serde_json::{Map, Value};
-use std::fs::{self, File};
+use crate::util::{
+    Colours, Paths, char_slice, dump_map, dump_str, dumps_map, py_int16, py_repr_list, rand_below, read_text,
+};
+use serde_json::Value;
+use std::fmt::Write as _;
+use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -56,13 +59,19 @@ pub struct Scheme {
 
 impl Scheme {
     pub fn to_json(&self) -> String {
-        let mut m = Map::new();
-        m.insert("name".into(), self.name.clone().into());
-        m.insert("flavour".into(), self.flavour.clone().into());
-        m.insert("mode".into(), self.mode.clone().into());
-        m.insert("variant".into(), self.variant.clone().into());
-        m.insert("colours".into(), Value::Object(self.colours.clone()));
-        dumps(&Value::Object(m))
+        let mut s = String::with_capacity(self.colours.len() * 28 + 128);
+        s.push_str("{\"name\": ");
+        dump_str(&self.name, &mut s);
+        s.push_str(", \"flavour\": ");
+        dump_str(&self.flavour, &mut s);
+        s.push_str(", \"mode\": ");
+        dump_str(&self.mode, &mut s);
+        s.push_str(", \"variant\": ");
+        dump_str(&self.variant, &mut s);
+        s.push_str(", \"colours\": ");
+        dump_map(&self.colours, &mut s);
+        s.push('}');
+        s
     }
 }
 
@@ -102,26 +111,89 @@ fn scheme_from_json(v: Value) -> Option<Scheme> {
 /// `read_colours_from_file`. Malformed lines are a ValueError in Python.
 fn read_colours(path: &Path) -> Result<Colours, Stop> {
     let text = read_text(path).map_err(|e| fail(format!("cannot read {}: {e}", path.display())))?;
-    let mut c = Colours::new();
-    for line in splitlines(&text).into_iter().filter(|l| !l.is_empty()) {
-        let parts: Vec<&str> = line.split(' ').collect();
-        let [k, v] = parts[..] else {
+    let mut c = Colours::with_capacity(128);
+    for_each_py_line(&text, |line| {
+        if line.is_empty() {
+            return Ok(());
+        }
+        let Some((k, v)) = line.split_once(' ') else {
             return Err(fail(format!("bad colour line in {}: {line:?}", path.display())));
         };
+        if v.contains(' ') {
+            return Err(fail(format!("bad colour line in {}: {line:?}", path.display())));
+        }
         let v = v.trim();
         c.insert(k.trim().to_owned(), v.strip_prefix('#').unwrap_or(v).to_owned().into());
-    }
+        Ok(())
+    })?;
     Ok(c)
 }
 
-/// `str.splitlines()`
-fn splitlines(s: &str) -> Vec<&str> {
-    let mut v = Vec::new();
+/// Append `text`'s colour lines directly as a JSON object into `out`.
+/// Returns `false` (leaving `out` unchanged) if any line is malformed.
+fn stream_colours_json(text: &str, out: &mut String) -> bool {
+    let mark = out.len();
+    out.push('{');
+    let mut first = true;
+    let ok = for_each_py_line(text, |line| {
+        if line.is_empty() {
+            return Ok(());
+        }
+        let Some((k, v)) = line.split_once(' ') else {
+            return Err(Stop::Missing);
+        };
+        if v.contains(' ') {
+            return Err(Stop::Missing);
+        }
+        if !first {
+            out.push_str(", ");
+        }
+        first = false;
+        dump_str(k.trim(), out);
+        out.push_str(": ");
+        let v = v.trim();
+        dump_str(v.strip_prefix('#').unwrap_or(v), out);
+        Ok(())
+    })
+    .is_ok();
+    if ok {
+        out.push('}');
+        true
+    } else {
+        out.truncate(mark);
+        false
+    }
+}
+
+/// `str.splitlines()` without allocating a `Vec`.
+fn for_each_py_line(s: &str, mut f: impl FnMut(&str) -> Result<(), Stop>) -> Result<(), Stop> {
+    if s.is_ascii() {
+        let b = s.as_bytes();
+        let mut start = 0;
+        let mut i = 0;
+        while i < b.len() {
+            let c = b[i];
+            if matches!(c, b'\n' | b'\r' | 0x0b | 0x0c | 0x1c | 0x1d | 0x1e) {
+                f(&s[start..i])?;
+                i += 1;
+                if c == b'\r' && b.get(i) == Some(&b'\n') {
+                    i += 1;
+                }
+                start = i;
+            } else {
+                i += 1;
+            }
+        }
+        if start < b.len() {
+            f(&s[start..])?;
+        }
+        return Ok(());
+    }
     let mut start = 0;
     let mut it = s.char_indices().peekable();
     while let Some((i, c)) = it.next() {
         if matches!(c, '\n' | '\r' | '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}') {
-            v.push(&s[start..i]);
+            f(&s[start..i])?;
             start = i + c.len_utf8();
             if c == '\r' && it.peek().is_some_and(|&(_, n)| n == '\n') {
                 it.next();
@@ -130,19 +202,30 @@ fn splitlines(s: &str) -> Vec<&str> {
         }
     }
     if start < s.len() {
-        v.push(&s[start..]);
+        f(&s[start..])?;
     }
-    v
+    Ok(())
 }
 
 fn list_dir(dir: &Path, want_dir: bool) -> Result<Vec<String>, Stop> {
     let mut v = Vec::new();
     let err = |e: io::Error| fail(format!("cannot list {}: {e}", dir.display()));
     for e in fs::read_dir(dir).map_err(err)? {
-        let p = e.map_err(err)?.path();
-        if if want_dir { p.is_dir() } else { p.is_file() } {
-            let name = if want_dir { file_name(&p) } else { p.file_stem().and_then(|s| s.to_str()) };
-            v.push(name.ok_or_else(|| fail(format!("{} is not UTF-8", p.display())))?.to_owned());
+        let e = e.map_err(err)?;
+        let ft = e.file_type().map_err(err)?;
+        let ok = if ft.is_symlink() {
+            let p = e.path();
+            if want_dir { p.is_dir() } else { p.is_file() }
+        } else if want_dir {
+            ft.is_dir()
+        } else {
+            ft.is_file()
+        };
+        if ok {
+            let fname = e.file_name();
+            let s = fname.to_str().ok_or_else(|| fail(format!("{} is not UTF-8", e.path().display())))?;
+            let name = if want_dir { s } else { Path::new(s).file_stem().and_then(|x| x.to_str()).unwrap_or(s) };
+            v.push(name.to_owned());
         }
     }
     Ok(v)
@@ -162,8 +245,13 @@ impl Ctx {
     /// this one reads and the themes it writes always match. Call before reading any state.
     pub fn lock(&mut self) -> Result<(), Stop> {
         let path = self.p.c_state.join("theme.lock");
-        let f =
-            fs::create_dir_all(&self.p.c_state).and_then(|()| File::create(&path)).and_then(|f| f.lock().map(|()| f));
+        let open = || OpenOptions::new().write(true).create(true).open(&path);
+        let f = match open() {
+            Ok(f) => Ok(f),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => fs::create_dir_all(&self.p.c_state).and_then(|()| open()),
+            Err(e) => Err(e),
+        }
+        .and_then(|f| f.lock().map(|()| f));
         self.lock = Some(f.map_err(|e| fail(format!("cannot lock {}: {e}", path.display())))?);
         Ok(())
     }
@@ -285,9 +373,9 @@ impl Ctx {
     }
 
     /// The `name` setter. argparse `choices` already rejected unknown names, so its notify branch can't run.
-    fn set_name(&mut self, name: &str) -> Result<(), Stop> {
+    fn set_name(&mut self, name: &str) -> Result<bool, Stop> {
         if name == self.cur().name {
-            return Ok(());
+            return Ok(false);
         }
         self.cur_mut().name = name.into();
         let flavours = self.flavours(name)?;
@@ -296,12 +384,12 @@ impl Ctx {
                 flavours.first().ok_or_else(|| fail(format!("scheme {name} has no flavours")))?.clone();
         }
         self.check_mode()?;
-        self.update()
+        Ok(true)
     }
 
-    fn set_flavour(&mut self, flavour: &str) -> Result<(), Stop> {
+    fn set_flavour(&mut self, flavour: &str) -> Result<bool, Stop> {
         if flavour == self.cur().flavour {
-            return Ok(());
+            return Ok(false);
         }
         let flavours = self.flavours(&self.cur().name)?;
         if !flavours.iter().any(|f| f == flavour) {
@@ -315,12 +403,12 @@ impl Ctx {
         }
         self.cur_mut().flavour = flavour.into();
         self.check_mode()?;
-        self.update()
+        Ok(true)
     }
 
-    pub fn set_mode(&mut self, mode: &str) -> Result<(), Stop> {
+    pub fn set_mode(&mut self, mode: &str) -> Result<bool, Stop> {
         if mode == self.cur().mode {
-            return Ok(());
+            return Ok(false);
         }
         let s = self.cur();
         let modes = self.modes(&s.name, &s.flavour)?;
@@ -330,15 +418,15 @@ impl Ctx {
             return Err(fail(format!("Invalid scheme mode: \"{mode}\". Valid modes: {}", py_repr_list(&modes))));
         }
         self.cur_mut().mode = mode.into();
-        self.update()
+        Ok(true)
     }
 
-    pub fn set_variant(&mut self, variant: &str) -> Result<(), Stop> {
+    pub fn set_variant(&mut self, variant: &str) -> Result<bool, Stop> {
         if variant == self.cur().variant {
-            return Ok(());
+            return Ok(false);
         }
         self.cur_mut().variant = variant.into();
-        self.update()
+        Ok(true)
     }
 
     fn set_random(&mut self) -> Result<(), Stop> {
@@ -377,17 +465,21 @@ pub fn set(ctx: &mut Ctx, a: &SetArgs) -> Result<bool, Stop> {
     if a.random {
         ctx.set_random()?;
     } else if name.is_some() || flavour.is_some() || mode.is_some() || variant.is_some() {
+        let mut changed = false;
         if let Some(n) = name {
-            ctx.set_name(&n)?;
+            changed |= ctx.set_name(&n)?;
         }
         if let Some(f) = flavour {
-            ctx.set_flavour(&f)?;
+            changed |= ctx.set_flavour(&f)?;
         }
         if let Some(m) = mode {
-            ctx.set_mode(&m)?;
+            changed |= ctx.set_mode(&m)?;
         }
         if let Some(v) = variant {
-            ctx.set_variant(&v)?;
+            changed |= ctx.set_variant(&v)?;
+        }
+        if changed {
+            ctx.update()?;
         }
     } else {
         ctx.print("No args given. Use --name, --flavour, --mode, --variant or --random to set a scheme".into());
@@ -399,30 +491,32 @@ pub fn set(ctx: &mut Ctx, a: &SetArgs) -> Result<bool, Stop> {
 /// `scheme get`. Flags are name, flavour, mode, variant.
 pub fn get(ctx: &mut Ctx, flags: [bool; 4]) -> Result<(), Stop> {
     ctx.load_scheme()?;
-    let s = ctx.cur().clone();
     if flags.iter().any(|&f| f) {
-        for (on, v) in flags.into_iter().zip([s.name, s.flavour, s.mode, s.variant]) {
-            if on {
-                ctx.print(v);
-            }
+        let s = ctx.cur();
+        let out: Vec<String> = flags
+            .into_iter()
+            .zip([&s.name, &s.flavour, &s.mode, &s.variant])
+            .filter_map(|(on, v)| on.then(|| v.clone()))
+            .collect();
+        for v in out {
+            ctx.print(v);
         }
         return Ok(());
     }
     // Scheme.__str__
-    let mut lines = Vec::new();
+    let s = ctx.cur();
+    let mut out = String::with_capacity(s.colours.len() * 48 + 128);
+    let _ = write!(
+        out,
+        "Current scheme:\n    Name: {}\n    Flavour: {}\n    Mode: {}\n    Variant: {}\n    Colours:",
+        s.name, s.flavour, s.mode, s.variant
+    );
     for (n, c) in &s.colours {
         let c = c.as_str().unwrap_or_default();
         let ch = |a| py_int16(&char_slice(c, a, a + 2)).ok_or_else(|| fail(format!("invalid colour {n}: {c:?}")));
-        lines.push(format!("{n}: \x1b[38;2;{};{};{}m{c}\x1b[0m", ch(0)?, ch(2)?, ch(4)?));
+        let _ = write!(out, "\n        {n}: \x1b[38;2;{};{};{}m{c}\x1b[0m", ch(0)?, ch(2)?, ch(4)?);
     }
-    ctx.print(format!(
-        "Current scheme:\n    Name: {}\n    Flavour: {}\n    Mode: {}\n    Variant: {}\n    Colours:\n        {}",
-        s.name,
-        s.flavour,
-        s.mode,
-        s.variant,
-        lines.join("\n        ")
-    ));
+    ctx.print(out);
     Ok(())
 }
 
@@ -457,28 +551,67 @@ pub fn list(ctx: &mut Ctx, flags: [bool; 4]) -> Result<(), Stop> {
     }
 
     ctx.load_scheme()?;
-    let cur = ctx.cur().clone();
-    let mut schemes = Map::new();
+    let (cur_variant, cur_flavour, cur_mode) = {
+        let cur = ctx.cur();
+        (cur.variant.clone(), cur.flavour.clone(), cur.mode.clone())
+    };
+    let cur_mode_file = format!("{cur_mode}.txt");
+    let mut out = String::with_capacity(80 * 1024);
+    out.push('{');
+    let mut first_scheme = true;
+    let mut path_buf = ctx.schemes_dir();
     for name in ctx.names()? {
-        let mut flavours = Map::new();
-        for flavour in ctx.flavours(&name)? {
-            let colours = if name == "dynamic" {
-                // get_colours_for_image() reads the *global* scheme, so every dynamic flavour is the same
-                ctx.image_colours(&ctx.thumb, &cur.variant, &cur.flavour, &cur.mode)
-            } else {
-                let modes = ctx.modes(&name, &flavour)?;
-                match modes.iter().find(|&m| *m == cur.mode).or(modes.first()) {
-                    Some(mode) => read_colours(&ctx.colours_path(&name, &flavour, mode)),
-                    None => Err(Stop::Missing),
+        if !first_scheme {
+            out.push_str(", ");
+        }
+        first_scheme = false;
+        dump_str(&name, &mut out);
+        out.push_str(": {");
+        if name == "dynamic" {
+            // get_colours_for_image() reads the *global* scheme, so every dynamic flavour is the same
+            if let Ok(c) = ctx.image_colours(&ctx.thumb, &cur_variant, &cur_flavour, &cur_mode) {
+                let dyn_json = dumps_map(&c);
+                out.push_str("\"default\": ");
+                out.push_str(&dyn_json);
+                out.push_str(", \"hard\": ");
+                out.push_str(&dyn_json);
+            }
+        } else {
+            let mut first_flavour = true;
+            for flavour in ctx.flavours(&name)? {
+                // Fast path: open `<cur_mode>.txt` directly without listing the flavour directory.
+                path_buf.push(&name);
+                path_buf.push(&flavour);
+                path_buf.push(&cur_mode_file);
+                let text = match read_text(&path_buf) {
+                    Ok(t) => Some(t),
+                    Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::IsADirectory) => {
+                        let modes = ctx.modes(&name, &flavour)?;
+                        modes.first().and_then(|m| read_text(&ctx.colours_path(&name, &flavour, m)).ok())
+                    }
+                    Err(_) => None,
+                };
+                path_buf.pop();
+                path_buf.pop();
+                path_buf.pop();
+                if let Some(text) = text {
+                    let mark = out.len();
+                    if !first_flavour {
+                        out.push_str(", ");
+                    }
+                    dump_str(&flavour, &mut out);
+                    out.push_str(": ");
+                    if stream_colours_json(&text, &mut out) {
+                        first_flavour = false;
+                    } else {
+                        out.truncate(mark);
+                    }
                 }
-            };
-            // Missing wallpapers and bad colour files are skipped, as Python's ValueErrors were
-            if let Ok(c) = colours {
-                flavours.insert(flavour, Value::Object(c));
             }
         }
-        schemes.insert(name, Value::Object(flavours));
+        out.push('}');
     }
-    ctx.print(dumps(&Value::Object(schemes)));
+    out.push('}');
+    ctx.print(out);
     Ok(())
 }

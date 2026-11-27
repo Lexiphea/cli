@@ -193,7 +193,6 @@ fn plan(ctx: &mut Ctx, args: &[String]) -> Result<Next, Stop> {
                     ('v', "variant", Value),
                 ],
             )?;
-            let names = ctx.names()?;
             let (notify, random) = (o.contains_key("notify"), o.contains_key("random"));
             let mut take = |k: &str| o.remove(k).flatten();
             let a = SetArgs {
@@ -209,7 +208,10 @@ fn plan(ctx: &mut Ctx, args: &[String]) -> Result<Next, Stop> {
                     usage_error(format!("argument {flag}: invalid choice: '{v}' (choose from {})", ok.join(", ")));
                 }
             };
-            choice("-n/--name", &a.name, &names.iter().map(String::as_str).collect::<Vec<_>>());
+            if a.name.is_some() {
+                let names = ctx.names()?;
+                choice("-n/--name", &a.name, &names.iter().map(String::as_str).collect::<Vec<_>>());
+            }
             choice("-m/--mode", &a.mode, &["dark", "light"]);
             choice("-v/--variant", &a.variant, &VARIANTS);
             ctx.lock()?;
