@@ -78,6 +78,23 @@ run wallpaper -r "$SB/walls/only"
 check "wallpaper -r with only the current wallpaper: error" eval 'exit_is 1 && grep -q "empty sequence" "$ROOT/stderr"'
 
 reset_sandbox
+small=$SB/walls/small
+multi=$SB/walls/multi
+mkdir -p "$small" "$multi"
+ffmpeg -v error -f lavfi -i color=s=96x64 -frames:v 1 -c:v mpeg4 "$small/test.mp4" || exit 1
+ffmpeg -v error -i "$small/test.mp4" -map 0:v -map 0:v -c copy "$multi/test.mp4" || exit 1
+memo=$SB/cache/caelestia/hashes/$(printf '%s' "$small/test.mp4" | sha256sum | cut -d' ' -f1)
+run wallpaper -r "$small"
+check "undersized MP4 skipped before hashing or decoding" \
+    eval 'exit_is 1 && grep -q "No valid wallpapers" "$ROOT/stderr" && ! grep -q "^ffmpeg " "$LOG" && [[ ! -e $memo ]]'
+run wallpaper -r "$multi"
+check "multiple video tracks use the decoded frame for size" \
+    eval 'exit_is 1 && grep -q "^ffmpeg .*multi/test.mp4" "$LOG" && grep -q "No valid wallpapers" "$ROOT/stderr"'
+run wallpaper -r "$small" -t 0
+check "lower threshold accepts the same MP4" \
+    eval 'exit_is 0 && [[ -s $memo && $(cat "$state/wallpaper/path.txt") == "$small/test.mp4" ]] && consistent'
+
+reset_sandbox
 run scheme set --nam nord
 check "abbreviated option: usage error" eval 'exit_is 2 && grep -q "unrecognized arguments: --nam" "$ROOT/stderr"'
 run wallpaper -f

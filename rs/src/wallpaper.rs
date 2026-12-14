@@ -1,7 +1,7 @@
 //! Wallpapers, ported from the Python CLI's `utils/wallpaper.py` and `subcommands/wallpaper.py`.
 
 use crate::scheme::{Ctx, Effect, Scheme, Stop, fail};
-use crate::util::{atomic_write, dumps, hash_bytes, hash_file_cached, hypr_json, rand_below};
+use crate::util::{atomic_write, dumps, hash_bytes, hash_file, hash_file_cached, hypr_json, rand_below};
 use image::{DynamicImage, GenericImageView, ImageFormat, ImageReader, Pixel, RgbImage};
 use jpeg_encoder::{ChromaSubsamplingMethod, ColorType, Encoder, SamplingFactor};
 use material_colors::color::Rgb;
@@ -45,14 +45,13 @@ struct CachedWall {
 }
 
 /// The wallpaper's cache dir, holding its thumbnail and smart.json, filling in whatever is missing.
-/// Animated wallpapers go by their first frame.
 fn cache_dir(ctx: &Ctx, wall: &Path) -> Result<CachedWall, Stop> {
-    fill_cache(&ctx.p.c_cache.join("wallpapers"), wall)
+    hash_file_cached(&ctx.p.c_cache.join("hashes"), wall, || hash_file(wall))
+        .and_then(|hash| fill_cache(ctx.p.c_cache.join("wallpapers").join(hash), wall))
         .map_err(|e| fail(format!("cannot cache {}: {e}", wall.display())))
 }
 
-fn fill_cache(walls: &Path, wall: &Path) -> io::Result<CachedWall> {
-    let cache = walls.join(hash_file_cached(&walls.with_file_name("hashes"), wall)?);
+fn fill_cache(cache: PathBuf, wall: &Path) -> io::Result<CachedWall> {
     let thumb = cache.join("thumbnail.jpg");
     // A video's entry also holds its size, for the `-r` filter. Entries from older versions lack it.
     let size_txt = cache.join("size.txt");
@@ -350,15 +349,67 @@ fn set_with_cache(ctx: &mut Ctx, wall: &Path, no_smart: bool, pre_cached: Option
     Ok(WallSet { wall: wall_str, thumb: thumb.to_string_lossy().into_owned() })
 }
 
+/// Inspect only the track types and sample descriptions. Leave ambiguous files (including
+/// multiple video tracks or changing resolutions) to ffmpeg, which selects the actual frame.
+fn mp4_dimensions(wall: &Path) -> Option<(u16, u16)> {
+    use mp4box::registry::{HdlrDecoder, StsdDecoder};
+    use mp4box::{BoxKey, FourCC, Registry, StructuredData, get_boxes_with_registry};
+
+    let mut file = fs::File::open(wall).ok()?;
+    let len = file.metadata().ok()?.len();
+    let registry = Registry::new()
+        .with_decoder(BoxKey::FourCC(FourCC(*b"hdlr")), "hdlr", Box::new(HdlrDecoder))
+        .with_decoder(BoxKey::FourCC(FourCC(*b"stsd")), "stsd", Box::new(StsdDecoder));
+    let boxes = get_boxes_with_registry(&mut file, len, true, &registry).ok()?;
+    fn child<'a>(parent: &'a mp4box::Box, name: &str) -> Option<&'a mp4box::Box> {
+        parent.children.as_ref()?.iter().find(|b| b.typ == name)
+    }
+    let movie = boxes.iter().find(|b| b.typ == "moov")?;
+    let mut dimensions = None;
+    for track in movie.children.as_ref()?.iter().filter(|b| b.typ == "trak") {
+        let media = child(track, "mdia")?;
+        let StructuredData::HandlerReference(handler) = child(media, "hdlr")?.structured_data.as_ref()? else {
+            return None;
+        };
+        if handler.handler_type != "vide" {
+            continue;
+        }
+        let table = child(child(media, "minf")?, "stbl")?;
+        let StructuredData::SampleDescription(desc) = child(table, "stsd")?.structured_data.as_ref()? else {
+            return None;
+        };
+        let [entry] = desc.entries.as_slice() else { return None };
+        let (w, h) = (entry.width?, entry.height?);
+        if dimensions.is_some() || desc.entry_count != 1 || w == 0 || h == 0 {
+            return None;
+        }
+        dimensions = Some((w, h));
+    }
+    dimensions
+}
+
 /// `get_size` for the size filter. None means Python's check_wall would return False.
 /// For videos, also returns the [`CachedWall`] so `wallpaper -r` doesn't fill the cache twice.
-fn size(walls: &Path, wall: &Path) -> Option<(i64, i64, Option<CachedWall>)> {
+fn size(cache: &Path, wall: &Path, min_w: f64, min_h: f64) -> Option<(i64, i64, Option<CachedWall>)> {
     if !is_video(wall) {
         return imagesize::size(wall).ok().map(|s| (s.width as i64, s.height as i64, None));
     }
     // A video's size is saved with its thumbnail. Both come from its first frame, which a video
     // that fits needs anyway.
-    let cached = fill_cache(walls, wall).ok()?;
+    let hash = hash_file_cached(&cache.join("hashes"), wall, || {
+        // A rotation tag can swap the axes. Only skip if neither orientation could fit.
+        let fits = |w: u16, h: u16| f64::from(w) >= min_w && f64::from(h) >= min_h;
+        if has_ext(wall, &["mp4", "mov"])
+            && let Some((w, h)) = mp4_dimensions(wall)
+            && !fits(w, h)
+            && !fits(h, w)
+        {
+            return Err(io::Error::other("video too small"));
+        }
+        hash_file(wall)
+    })
+    .ok()?;
+    let cached = fill_cache(cache.join("wallpapers").join(hash), wall).ok()?;
     let text = fs::read_to_string(cached.dir.join("size.txt")).ok()?;
     let (w, h) = text.split_once(' ')?;
     Some((w.parse().ok()?, h.parse().ok()?, Some(cached)))
@@ -411,12 +462,11 @@ pub fn random(ctx: &mut Ctx, a: &RandomArgs) -> Result<WallSet, Stop> {
             min = Some((dim("width")? as f64 * a.threshold, dim("height")? as f64 * a.threshold));
         }
     }
-    let cache = ctx.p.c_cache.join("wallpapers");
     let check_fit = |wall: &Path| -> Option<Option<CachedWall>> {
         match min {
             None => Some(None),
             Some((min_w, min_h)) => {
-                let (w, h, cached) = size(&cache, wall)?;
+                let (w, h, cached) = size(&ctx.p.c_cache, wall, min_w, min_h)?;
                 (w as f64 >= min_w && h as f64 >= min_h).then_some(cached)
             }
         }

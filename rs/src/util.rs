@@ -342,9 +342,9 @@ fn hex(bytes: &[u8]) -> String {
     unsafe { String::from_utf8_unchecked(out) }
 }
 
-/// `hash_file`, remembered in `memo` (one small file per path) until the file's inode, size, mtime or
-/// ctime changes, so big wallpapers and videos are not read again on every run.
-pub fn hash_file_cached(memo: &Path, p: &Path) -> io::Result<String> {
+/// Remember the digest until the file's inode, size, mtime or ctime changes. The caller
+/// can reject an uncached file before hashing it, without slowing down cache hits.
+pub fn hash_file_cached(memo: &Path, p: &Path, compute: impl FnOnce() -> io::Result<String>) -> io::Result<String> {
     use std::os::unix::fs::MetadataExt;
     let m = fs::metadata(p)?;
     let stamp = format!(
@@ -366,7 +366,7 @@ pub fn hash_file_cached(memo: &Path, p: &Path) -> io::Result<String> {
         return Ok(h.to_owned());
     }
     // Stamped before reading, so a file changed mid-hash is hashed again next time
-    let h = hash_file(p)?;
+    let h = compute()?;
     let _ = atomic_write(&key, format!("{stamp} {h}"));
     Ok(h)
 }

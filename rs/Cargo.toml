@@ -10,6 +10,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 imagesize = "0.14"
 jpeg-encoder = "0.7"
 material-colors = { version = "0.5", features = ["quantize"] }
+mp4box = { version = "0.14", default-features = false }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
 
