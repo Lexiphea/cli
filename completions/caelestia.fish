@@ -1,5 +1,11 @@
-set -l seen '__fish_seen_subcommand_from'
-set -l has_opt '__fish_contains_opt'
+function __caelestia_seen
+    set -l words (commandline -pxc)[2..]
+    for word in $argv
+        contains -- $word $words; and return 0
+    end
+    return 1
+end
+set -l seen __caelestia_seen
 
 set -l commands shell scheme record wallpaper
 set -l not_seen "not $seen $commands"
@@ -54,8 +60,13 @@ set -l not_seen "$seen shell && $seen drawers && not $seen $commands"
 complete -c caelestia -n $not_seen -a 'list' -d 'List togglable drawers'
 complete -c caelestia -n $not_seen -a 'toggle' -d 'Toggle a drawer'
 
-set -l commands (caelestia shell drawers list 2> /dev/null)
-complete -c caelestia -n "$seen shell && $seen drawers && $seen toggle && not $seen $commands" -a "$commands" -d 'drawer'
+# Query the running shell only when completing the drawer name.
+function __caelestia_drawers
+    # qs writes diagnostics to stdout when no shell is running.
+    set -l drawers (caelestia shell drawers list 2>/dev/null)
+    and printf '%s\n' $drawers
+end
+complete -c caelestia -n "$seen shell && $seen drawers && $seen toggle && __fish_is_nth_token 4" -a '(__caelestia_drawers)' -d 'drawer'
 
 set -l commands list get set
 set -l not_seen "$seen shell && $seen wallpaper && not $seen $commands"
@@ -85,10 +96,10 @@ complete -c caelestia -n "$seen scheme && $seen get" -s 'v' -l 'variant' -d 'Get
 
 complete -c caelestia -n "$seen scheme && $seen set" -l 'notify' -d 'Send a notification on error'
 complete -c caelestia -n "$seen scheme && $seen set" -s 'r' -l 'random' -d 'Switch to a random scheme'
-complete -c caelestia -n "$seen scheme && $seen set" -s 'n' -l 'name' -d 'Set scheme name' -a "$(caelestia scheme list -n)" -r
-complete -c caelestia -n "$seen scheme && $seen set" -s 'f' -l 'flavour' -d 'Set scheme flavour' -a "$(caelestia scheme list -f)" -r
-complete -c caelestia -n "$seen scheme && $seen set" -s 'm' -l 'mode' -d 'Set scheme mode' -a "$(caelestia scheme list -m)" -r
-complete -c caelestia -n "$seen scheme && $seen set" -s 'v' -l 'variant' -d 'Set scheme variant' -a "$(caelestia scheme list -v)" -r
+complete -c caelestia -n "$seen scheme && $seen set" -s 'n' -l 'name' -d 'Set scheme name' -a '(caelestia scheme list -n)' -r
+complete -c caelestia -n "$seen scheme && $seen set" -s 'f' -l 'flavour' -d 'Set scheme flavour' -a '(caelestia scheme list -f)' -r
+complete -c caelestia -n "$seen scheme && $seen set" -s 'm' -l 'mode' -d 'Set scheme mode' -a '(caelestia scheme list -m)' -r
+complete -c caelestia -n "$seen scheme && $seen set" -s 'v' -l 'variant' -d 'Set scheme variant' -a '(caelestia scheme list -v)' -r
 
 # Record
 complete -c caelestia -n "$seen record" -s 'r' -l 'region' -d 'Capture region'
