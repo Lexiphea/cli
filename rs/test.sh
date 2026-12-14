@@ -54,6 +54,35 @@ run wallpaper -p "$SB/media/anim.gif"
 check "wallpaper -p on a GIF prints a scheme" eval 'exit_is 0 && stdout_has "\"colours\""'
 
 reset_sandbox
+cp "$state/scheme.json" "$ROOT/original-scheme"
+cp "$state/wallpaper/path.txt" "$ROOT/original-wall"
+cp "$SB/media/fresh.png" "$SB/media/with space.png"
+previews=("$SB/media/with space.png" "$SB/media/anim.gif" "$SB/media/tiny.png" "$SB/media/anim.gif")
+for flag in smart no-smart; do
+    opts=()
+    if [[ $flag == no-smart ]]; then opts=(-N); fi
+    run wallpaper --print "${previews[@]}" "${opts[@]}"
+    check "batch preview succeeds ($flag)" exit_is 0
+    cp "$ROOT/stdout" "$ROOT/batch"
+    : > "$ROOT/singles"
+    for path in "${previews[@]}"; do
+        run wallpaper "${opts[@]}" -p "$path"
+        cat "$ROOT/stdout" >> "$ROOT/singles"
+    done
+    check "batch preserves argument order, spaces and duplicates ($flag)" \
+        eval '[[ $(wc -l < "$ROOT/batch") == 4 ]] && cmp -s "$ROOT/singles" "$ROOT/batch"'
+done
+check "batch preview leaves scheme and wallpaper unchanged" \
+    eval 'cmp -s "$state/scheme.json" "$ROOT/original-scheme" && cmp -s "$state/wallpaper/path.txt" "$ROOT/original-wall"'
+run wallpaper -p "${previews[0]}"
+cp "$ROOT/stdout" "$ROOT/first"
+run wallpaper -p "${previews[0]}" "$SB/media/missing.png" "${previews[1]}" "$SB/media/also-missing.png"
+check "batch reports the first error and prints only the preceding previews" \
+    eval 'exit_is 1 && grep -q "/missing.png" "$ROOT/stderr" && cmp -s "$ROOT/stdout" "$ROOT/first"'
+run wallpaper -f "${previews[0]}" "${previews[1]}"
+check "wallpaper -f still rejects multiple paths" exit_is 2
+
+reset_sandbox
 link=$SB/media/preview.png
 hashes=$SB/cache/caelestia/hashes
 rm -rf "$hashes"

@@ -1,6 +1,6 @@
 //! Wallpapers, ported from the Python CLI's `utils/wallpaper.py` and `subcommands/wallpaper.py`.
 
-use crate::scheme::{Ctx, Effect, Scheme, Stop, fail};
+use crate::scheme::{Ctx, Effect, Scheme, Stop, Thumbnail, fail};
 use crate::util::{atomic_write, dumps, hash_bytes, hash_file, hash_file_cached, hypr_json, rand_below};
 use image::{DynamicImage, GenericImageView, ImageFormat, ImageReader, Pixel, RgbImage};
 use jpeg_encoder::{ChromaSubsamplingMethod, ColorType, Encoder, SamplingFactor};
@@ -38,20 +38,18 @@ fn not_valid(wall: &Path) -> Stop {
 /// Cached wallpaper metadata returned by [`fill_cache`], carrying any in-memory thumbnail/smart
 /// result from a cold fill so callers don't immediately re-read and re-decode `thumbnail.jpg`.
 struct CachedWall {
-    dir: PathBuf,
-    thumb_rgb: Option<RgbImage>,
-    thumb_hash: Option<String>,
+    thumb: Thumbnail,
     smart: (String, String),
 }
 
 /// The wallpaper's cache dir, holding its thumbnail and smart.json, filling in whatever is missing.
 fn cache_dir(ctx: &Ctx, wall: &Path) -> Result<CachedWall, Stop> {
     hash_file_cached(&ctx.p.c_cache.join("hashes"), wall, || hash_file(wall))
-        .and_then(|hash| fill_cache(ctx.p.c_cache.join("wallpapers").join(hash), wall))
+        .and_then(|hash| fill_cache(&ctx.p.c_cache.join("wallpapers").join(hash), wall))
         .map_err(|e| fail(format!("cannot cache {}: {e}", wall.display())))
 }
 
-fn fill_cache(cache: PathBuf, wall: &Path) -> io::Result<CachedWall> {
+fn fill_cache(cache: &Path, wall: &Path) -> io::Result<CachedWall> {
     let thumb = cache.join("thumbnail.jpg");
     let mut encoded_jpg = None;
     let mut thumb_hash = None;
@@ -76,7 +74,7 @@ fn fill_cache(cache: PathBuf, wall: &Path) -> io::Result<CachedWall> {
         encoded_jpg = Some(jpg);
     }
     let mut thumb_rgb = None;
-    let smart_pair = if let Some(pair) = smart_opts(&cache) {
+    let smart_pair = if let Some(pair) = smart_opts(cache) {
         pair
     } else {
         let rgb = match &encoded_jpg {
@@ -93,7 +91,7 @@ fn fill_cache(cache: PathBuf, wall: &Path) -> io::Result<CachedWall> {
         thumb_rgb = Some(rgb);
         (mode.to_owned(), variant.to_owned())
     };
-    Ok(CachedWall { dir: cache, thumb_rgb, thumb_hash, smart: smart_pair })
+    Ok(CachedWall { thumb: Thumbnail { path: thumb, rgb: thumb_rgb, hash: thumb_hash }, smart: smart_pair })
 }
 
 fn decode(p: &Path) -> io::Result<DynamicImage> {
@@ -293,9 +291,8 @@ fn smart_opts(cache: &Path) -> Option<(String, String)> {
     Some((v["mode"].as_str()?.to_owned(), v["variant"].as_str()?.to_owned()))
 }
 
-/// `wallpaper -p`: print the scheme a wallpaper would give.
-pub fn print_colours(ctx: &mut Ctx, wall: &str, no_smart: bool) -> Result<(), Stop> {
-    ctx.load_scheme()?;
+/// A preview reads the scheme snapshot without changing the current thumbnail.
+fn preview(ctx: &Ctx, wall: &str, no_smart: bool) -> Result<String, Stop> {
     let wall = Path::new(wall);
     if !is_valid(wall) {
         return Err(not_valid(wall));
@@ -304,12 +301,44 @@ pub fn print_colours(ctx: &mut Ctx, wall: &str, no_smart: bool) -> Result<(), St
     let cur = ctx.cur();
     let (mode, variant) = if no_smart { (cur.mode.clone(), cur.variant.clone()) } else { cached.smart };
     let flavour = cur.flavour.clone();
-    let thumb = cached.dir.join("thumbnail.jpg");
-    ctx.thumb = thumb.clone();
-    ctx.thumb_rgb = cached.thumb_rgb;
-    ctx.thumb_hash = cached.thumb_hash;
-    let colours = ctx.image_colours(&thumb, &variant, &flavour, &mode)?;
-    ctx.print(Scheme { name: "dynamic".into(), flavour, mode, variant, colours, notify: false }.to_json());
+    let colours = ctx.image_colours(&cached.thumb, &variant, &flavour, &mode)?;
+    Ok(Scheme { name: "dynamic".into(), flavour, mode, variant, colours, notify: false }.to_json())
+}
+
+/// `wallpaper -p`: one JSON line per input, in argument order.
+pub fn print_colours(ctx: &mut Ctx, first: &str, more: &[String], no_smart: bool) -> Result<(), Stop> {
+    ctx.load_scheme()?;
+    if more.is_empty() {
+        ctx.print(preview(ctx, first, no_smart)?);
+        return Ok(());
+    }
+
+    // Bound simultaneous full-resolution decodes. Workers share the same
+    // read-only scheme and claim the next path as soon as they finish a file.
+    let workers = std::thread::available_parallelism().map_or(1, usize::from).min(4).min(more.len() + 1);
+    let paths = std::iter::once(first).chain(more.iter().map(String::as_str));
+    let mut results: Vec<_> = paths.clone().map(|_| None).collect();
+    let jobs = std::sync::Mutex::new(Some(paths.zip(&mut results)));
+    let work = || loop {
+        let Some((path, slot)) = jobs.lock().unwrap().as_mut().and_then(Iterator::next) else { break };
+        let result = preview(ctx, path, no_smart);
+        let failed = result.is_err();
+        *slot = Some(result);
+        if failed {
+            // Earlier paths are already running. Let them finish, then report errors in input order.
+            *jobs.lock().unwrap() = None;
+            break;
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 1..workers {
+            scope.spawn(work);
+        }
+        work();
+    });
+    for result in results.into_iter().flatten() {
+        ctx.print(result?);
+    }
     Ok(())
 }
 
@@ -338,11 +367,8 @@ fn set_with_cache(ctx: &mut Ctx, wall: &Path, no_smart: bool, pre_cached: Option
     let dir = ctx.p.wall_dir();
     ctx.effects.push(Effect::Text(dir.join("path.txt"), wall_str.clone()));
     ctx.effects.push(Effect::Link(dir.join("current"), wall.clone()));
-    let thumb = cached.dir.join("thumbnail.jpg");
-    ctx.effects.push(Effect::Link(dir.join("thumbnail.jpg"), thumb.clone()));
-    ctx.thumb = thumb.clone();
-    ctx.thumb_rgb = cached.thumb_rgb;
-    ctx.thumb_hash = cached.thumb_hash;
+    ctx.effects.push(Effect::Link(dir.join("thumbnail.jpg"), cached.thumb.path.clone()));
+    ctx.thumb = cached.thumb;
 
     ctx.load_scheme()?;
     if ctx.cur().name == "dynamic" && !no_smart {
@@ -351,7 +377,7 @@ fn set_with_cache(ctx: &mut Ctx, wall: &Path, no_smart: bool, pre_cached: Option
         ctx.set_variant(&variant)?;
     }
     ctx.update()?;
-    Ok(WallSet { wall: wall_str, thumb: thumb.to_string_lossy().into_owned() })
+    Ok(WallSet { wall: wall_str, thumb: ctx.thumb.path.to_string_lossy().into_owned() })
 }
 
 struct Mp4Video {
@@ -420,10 +446,11 @@ fn size(cache: &Path, wall: &Path, min_w: f64, min_h: f64) -> Option<(i64, i64, 
         hash_file(wall)
     })
     .ok()?;
-    let cached = fill_cache(cache.join("wallpapers").join(hash), wall).ok()?;
+    let dir = cache.join("wallpapers").join(hash);
+    let cached = fill_cache(&dir, wall).ok()?;
     // Older thumbnails can lack size.txt. Only the random size filter needs
     // that data, so repair it here and keep the existing thumbnail and colours.
-    let size_txt = cached.dir.join("size.txt");
+    let size_txt = dir.join("size.txt");
     let dimensions = fs::read_to_string(&size_txt).ok().and_then(|text| {
         let (w, h) = text.split_once(' ')?;
         Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?))

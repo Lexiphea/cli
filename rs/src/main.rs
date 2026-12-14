@@ -27,6 +27,8 @@ enum Kind {
     Value,
     /// `nargs="?"`: optional value, else the const
     Opt,
+    /// Like Opt, with any further consecutive values returned in order.
+    Many,
 }
 
 type Spec = (char, &'static str, Kind);
@@ -49,15 +51,11 @@ fn label(spec: &Spec) -> String {
 
 /// The subset of argparse these commands use. No abbreviations, `--` or positionals.
 fn parse(toks: &[String], specs: &[Spec]) -> Result<Opts, Stop> {
-    let (opts, rest) = parse_rest(toks, specs)?;
-    match rest.first() {
-        Some(t) => Err(Stop::Usage(format!("unrecognized arguments: {t}"))),
-        None => Ok(opts),
-    }
+    parse_rest(toks, specs, false).map(|(opts, _)| opts)
 }
 
-/// `parse`, plus the tokens that aren't options (one `nargs="*"` positional).
-fn parse_rest(toks: &[String], specs: &[Spec]) -> Result<(Opts, Vec<String>), Stop> {
+/// The trailing values are either positional arguments or extra values of a Many option.
+fn parse_rest(toks: &[String], specs: &[Spec], positionals: bool) -> Result<(Opts, Vec<String>), Stop> {
     if toks.iter().any(|t| t == "-h" || t == "--help") {
         return Err(Stop::Help);
     }
@@ -91,9 +89,11 @@ fn parse_rest(toks: &[String], specs: &[Spec]) -> Result<(Opts, Vec<String>), St
                 spec = specs.iter().find(|s| s.0 == c).ok_or_else(|| unknown(t))?;
                 explicit = Some(chars.as_str()).filter(|s| !s.is_empty());
             }
-        } else {
+        } else if positionals {
             rest.push(t.clone());
             continue;
+        } else {
+            return Err(unknown(t));
         }
         let next_is_value = toks.get(i).is_some_and(|n| is_value(n));
         let value = match (spec.2, explicit) {
@@ -111,6 +111,14 @@ fn parse_rest(toks: &[String], specs: &[Spec]) -> Result<(Opts, Vec<String>), St
             }
             (_, None) => None,
         };
+        if spec.2 == Kind::Many {
+            // Repeated options retain the last occurrence, as for a single value.
+            rest.clear();
+            while i < toks.len() && is_value(&toks[i]) {
+                rest.push(toks[i].clone());
+                i += 1;
+            }
+        }
         opts.insert(spec.1, value);
     }
     Ok((opts, rest))
@@ -219,16 +227,17 @@ fn plan(ctx: &mut Ctx, args: &[String]) -> Result<Next, Stop> {
             if scheme::set(ctx, &a)? { Ok(Next::Apply(theme_ready(ctx)?)) } else { Ok(Next::Done) }
         }
         (Some("wallpaper"), _) => {
-            let o = parse(
+            let (o, more) = parse_rest(
                 &args[1..],
                 &[
-                    ('p', "print", Opt),
+                    ('p', "print", Many),
                     ('r', "random", Opt),
                     ('f', "file", Value),
                     ('n', "no-filter", Flag),
                     ('t', "threshold", Value),
                     ('N', "no-smart", Flag),
                 ],
+                false,
             )?;
             let no_smart = o.contains_key("no-smart");
             // nargs="?" consts: the current wallpaper (read at parse time) and the wallpapers dir
@@ -244,8 +253,8 @@ fn plan(ctx: &mut Ctx, args: &[String]) -> Result<Next, Stop> {
             };
             let file = o.get("file").cloned().flatten();
             // Only truthy (non-empty) values count, as in Command.run
-            if let Some(p) = print.filter(|s| !s.is_empty()) {
-                wallpaper::print_colours(ctx, &p, no_smart)?;
+            if let Some(p) = print.filter(|s| !s.is_empty() || !more.is_empty()) {
+                wallpaper::print_colours(ctx, &p, &more, no_smart)?;
                 Ok(Next::Done)
             } else if let Some(f) = file.filter(|s| !s.is_empty()) {
                 ctx.lock()?;
@@ -285,6 +294,7 @@ fn plan(ctx: &mut Ctx, args: &[String]) -> Result<Next, Stop> {
                     ('k', "kill", Flag),
                     ('\0', "log-rules", Value),
                 ],
+                true,
             )?;
             let [daemon, restart, show, log] = flags(&o, ["daemon", "restart", "show", "log"]);
             let a = shell::Args {
@@ -325,7 +335,7 @@ fn plan(ctx: &mut Ctx, args: &[String]) -> Result<Next, Stop> {
         (None, _) => Err(Stop::Help),
         (Some(c), _) if c.starts_with('-') => {
             // `-v` wins over anything after it, as argparse runs no command then
-            parse_rest(&args[..1], &[('v', "version", Flag)])?;
+            parse_rest(&args[..1], &[('v', "version", Flag)], true)?;
             ctx.print(concat!("caelestia-cli ", env!("CARGO_PKG_VERSION")).into());
             Ok(Next::Done)
         }

@@ -94,6 +94,20 @@ subcommands:
     wallpaper    manage the wallpaper
 ```
 
+### Wallpaper previews
+
+Pass several paths to `-p` to preview them in one process. This example previews
+all JPEGs with a `.jpg` extension in the wallpaper directory.
+
+```sh
+caelestia wallpaper -p ~/Pictures/Wallpapers/*.jpg
+```
+
+The CLI reads the current scheme once and prints one JSON object per path in order.
+Use `-N` to keep the current mode and variant for every preview. If a path fails, the
+CLI prints the successful results before it and exits with an error. With no paths,
+`-p` still previews the current wallpaper.
+
 ### Shell messages
 
 On Wayland, `caelestia shell -s` and commands such as `caelestia shell wallpaper get` can
