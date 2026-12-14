@@ -373,9 +373,14 @@ pub fn hash_file_cached(memo: &Path, p: &Path, compute: impl FnOnce() -> io::Res
 
 /// `shutil.which(cmd) is not None`.
 pub fn which(cmd: &str) -> bool {
+    executable(cmd).is_some()
+}
+
+pub fn executable(cmd: &str) -> Option<PathBuf> {
     let path = env::var_os("PATH").unwrap_or_else(|| "/bin:/usr/bin".into());
     env::split_paths(&path)
-        .any(|d| fs::metadata(d.join(cmd)).is_ok_and(|m| !m.is_dir() && m.permissions().mode() & 0o111 != 0))
+        .map(|d| d.join(cmd))
+        .find(|p| fs::metadata(p).is_ok_and(|m| !m.is_dir() && m.permissions().mode() & 0o111 != 0))
 }
 
 /// `notify-send -a caelestia-cli ...`, waiting for it and failing on error. Returns its trimmed stdout

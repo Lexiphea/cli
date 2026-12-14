@@ -94,6 +94,16 @@ subcommands:
     wallpaper    manage the wallpaper
 ```
 
+### Shell messages
+
+On Wayland, `caelestia shell -s` and commands such as `caelestia shell wallpaper get` can
+talk directly to a running Quickshell 0.3 instance. The CLI checks the display, config,
+executable and function signature first. It uses `qs` when it cannot confirm a unique
+match or needs argument conversion. Starting, stopping and logging still use `qs`.
+
+If a connection drops after a call starts, the CLI reports an error. It never retries a
+sent call, since repeating a toggle could undo it.
+
 ### User templates
 
 Custom user templates can be defined in `~/.config/caelestia/templates/`.
