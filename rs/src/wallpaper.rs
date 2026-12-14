@@ -6,7 +6,8 @@ use image::{DynamicImage, GenericImageView, ImageFormat, ImageReader, Pixel, Rgb
 use jpeg_encoder::{ChromaSubsamplingMethod, ColorType, Encoder, SamplingFactor};
 use material_colors::color::Rgb;
 use material_colors::hct::Hct;
-use serde_json::{Map, Value};
+use serde_json::{Value, json};
+use std::cell::LazyCell;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -42,27 +43,25 @@ struct CachedWall {
     smart: (String, String),
 }
 
-/// The wallpaper's cache dir, holding its thumbnail and smart.json, filling in whatever is missing.
-fn cache_dir(ctx: &Ctx, wall: &Path) -> Result<CachedWall, Stop> {
+fn cached_wall(ctx: &Ctx, wall: &Path) -> Result<CachedWall, Stop> {
     hash_file_cached(&ctx.p.c_cache.join("hashes"), wall, || hash_file(wall))
-        .and_then(|hash| fill_cache(&ctx.p.c_cache.join("wallpapers").join(hash), wall))
+        .and_then(|hash| fill_cache(&ctx.p.c_cache.join("wallpapers").join(hash), wall, || mp4_video(wall)))
         .map_err(|e| fail(format!("cannot cache {}: {e}", wall.display())))
 }
 
-fn fill_cache(cache: &Path, wall: &Path) -> io::Result<CachedWall> {
+fn fill_cache(cache: &Path, wall: &Path, probe: impl FnOnce() -> Option<Mp4Video>) -> io::Result<CachedWall> {
     let thumb = cache.join("thumbnail.jpg");
-    let mut encoded_jpg = None;
-    let mut thumb_hash = None;
-    if !thumb.exists() {
-        // As Pillow saves it: quality 75, chroma averaged over 2x2 blocks (4:2:0). That averaging
-        // shifts the best colour on some wallpapers, so it matters for matching Python's picks.
+    let encoded_jpg = if thumb.exists() {
+        None
+    } else {
         let small = if is_video(wall) {
-            let (w, h, thumb_img) = video_thumbnail(wall)?;
+            let (w, h, thumb_img) = video_thumbnail(wall, probe())?;
             atomic_write(&cache.join("size.txt"), format!("{w} {h}"))?;
             thumb_img
         } else {
             thumbnail(decode(wall)?)
         };
+        // Match Pillow's quality and 4:2:0 chroma averaging, which affect the colour pick.
         let mut jpg = Vec::new();
         let mut enc = Encoder::new(&mut jpg, 75);
         enc.set_sampling_factor(SamplingFactor::R_4_2_0);
@@ -70,28 +69,20 @@ fn fill_cache(cache: &Path, wall: &Path) -> io::Result<CachedWall> {
         let size = |n: u32| u16::try_from(n).map_err(io::Error::other);
         enc.encode(&small, size(small.width())?, size(small.height())?, ColorType::Rgb).map_err(io::Error::other)?;
         atomic_write(&thumb, &jpg)?;
-        thumb_hash = Some(hash_bytes(&jpg));
-        encoded_jpg = Some(jpg);
-    }
-    let mut thumb_rgb = None;
-    let smart_pair = if let Some(pair) = smart_opts(cache) {
-        pair
-    } else {
-        let rgb = match &encoded_jpg {
-            Some(jpg) => {
-                image::load_from_memory_with_format(jpg, ImageFormat::Jpeg).map_err(io::Error::other)?.into_rgb8()
-            }
-            None => decode(&thumb)?.into_rgb8(),
-        };
-        let (variant, mode) = smart(&rgb);
-        let mut m = Map::new();
-        m.insert("variant".into(), variant.into());
-        m.insert("mode".into(), mode.into());
-        atomic_write(&cache.join("smart.json"), dumps(&Value::Object(m)))?;
-        thumb_rgb = Some(rgb);
-        (mode.to_owned(), variant.to_owned())
+        Some(jpg)
     };
-    Ok(CachedWall { thumb: Thumbnail { path: thumb, rgb: thumb_rgb, hash: thumb_hash }, smart: smart_pair })
+    let mut thumb = Thumbnail { path: thumb, hash: encoded_jpg.as_deref().map(hash_bytes), rgb: None };
+    if let Some(smart) = smart_opts(cache) {
+        return Ok(CachedWall { thumb, smart });
+    }
+    let rgb = match &encoded_jpg {
+        Some(jpg) => image::load_from_memory_with_format(jpg, ImageFormat::Jpeg).map_err(io::Error::other)?.into_rgb8(),
+        None => decode(&thumb.path)?.into_rgb8(),
+    };
+    let (mode, variant) = smart(&rgb);
+    atomic_write(&cache.join("smart.json"), dumps(&json!({"variant": variant, "mode": mode})))?;
+    thumb.rgb = Some(rgb);
+    Ok(CachedWall { thumb, smart: (mode.to_owned(), variant.to_owned()) })
 }
 
 fn decode(p: &Path) -> io::Result<DynamicImage> {
@@ -145,11 +136,10 @@ fn parse_ppm_p6(buf: &[u8]) -> io::Result<(u32, u32, &[u8])> {
 
 /// A video's first frame, piped from ffmpeg as PPM and downsampled straight from stdout without
 /// copying the full frame.
-fn video_thumbnail(wall: &Path) -> io::Result<(u32, u32, RgbImage)> {
+fn video_thumbnail(wall: &Path, video: Option<Mp4Video>) -> io::Result<(u32, u32, RgbImage)> {
     // A single AVC track in an MP4 describes its decoder in the container.
     // Skip probing later frames, but retry normally if ffmpeg needs more information.
-    if has_ext(wall, &["mp4", "mov"])
-        && mp4_video(wall).is_some_and(|v| v.avc)
+    if video.is_some_and(|v| v.avc)
         && let Ok(frame) = decode_frame(wall, true)
     {
         return Ok(frame);
@@ -252,7 +242,7 @@ fn thumbnail(img: DynamicImage) -> RgbImage {
     RgbImage::from_fn(tw, th, |x, y| img.get_pixel(xs[x as usize], ys[y as usize]).to_rgb())
 }
 
-/// `get_smart_opts`: (variant, mode). The variant follows how colourful the thumbnail is; the mode
+/// `get_smart_opts`: (mode, variant). The variant follows how colourful the thumbnail is; the mode
 /// whether its average colour is light.
 fn smart(img: &RgbImage) -> (&'static str, &'static str) {
     let n = f64::from(img.width() * img.height());
@@ -282,7 +272,7 @@ fn smart(img: &RgbImage) -> (&'static str, &'static str) {
     };
     let [r, g, b] = sum.map(|s| (s as f64 / n).round() as u8);
     let mode = if Hct::new(Rgb::new(r, g, b)).get_tone() > 60.0 { "light" } else { "dark" };
-    (variant, mode)
+    (mode, variant)
 }
 
 /// `get_smart_opts` from smart.json: (mode, variant).
@@ -297,7 +287,7 @@ fn preview(ctx: &Ctx, wall: &str, no_smart: bool) -> Result<String, Stop> {
     if !is_valid(wall) {
         return Err(not_valid(wall));
     }
-    let cached = cache_dir(ctx, wall)?;
+    let cached = cached_wall(ctx, wall)?;
     let cur = ctx.cur();
     let (mode, variant) = if no_smart { (cur.mode.clone(), cur.variant.clone()) } else { cached.smart };
     let flavour = cur.flavour.clone();
@@ -362,11 +352,11 @@ fn set_with_cache(ctx: &mut Ctx, wall: &Path, no_smart: bool, pre_cached: Option
     let wall_str = wall.to_str().ok_or_else(|| fail(format!("{} is not UTF-8", wall.display())))?.to_owned();
     let cached = match pre_cached {
         Some(c) => c,
-        None => cache_dir(ctx, &wall)?,
+        None => cached_wall(ctx, &wall)?,
     };
     let dir = ctx.p.wall_dir();
     ctx.effects.push(Effect::Text(dir.join("path.txt"), wall_str.clone()));
-    ctx.effects.push(Effect::Link(dir.join("current"), wall.clone()));
+    ctx.effects.push(Effect::Link(dir.join("current"), wall));
     ctx.effects.push(Effect::Link(dir.join("thumbnail.jpg"), cached.thumb.path.clone()));
     ctx.thumb = cached.thumb;
 
@@ -380,6 +370,7 @@ fn set_with_cache(ctx: &mut Ctx, wall: &Path, no_smart: bool, pre_cached: Option
     Ok(WallSet { wall: wall_str, thumb: ctx.thumb.path.to_string_lossy().into_owned() })
 }
 
+#[derive(Clone, Copy)]
 struct Mp4Video {
     width: u16,
     height: u16,
@@ -392,6 +383,9 @@ fn mp4_video(wall: &Path) -> Option<Mp4Video> {
     use mp4box::registry::{HdlrDecoder, StsdDecoder};
     use mp4box::{BoxKey, FourCC, Registry, StructuredData, get_boxes_with_registry};
 
+    if !has_ext(wall, &["mp4", "mov"]) {
+        return None;
+    }
     let mut file = fs::File::open(wall).ok()?;
     let len = file.metadata().ok()?.len();
     let registry = Registry::new()
@@ -431,13 +425,12 @@ fn size(cache: &Path, wall: &Path, min_w: f64, min_h: f64) -> Option<(i64, i64, 
     if !is_video(wall) {
         return imagesize::size(wall).ok().map(|s| (s.width as i64, s.height as i64, None));
     }
-    // A video's size is saved with its thumbnail. Both come from its first frame, which a video
-    // that fits needs anyway.
+    // Probe once if filtering or first-frame decoding needs the header. Skip it on a cache hit.
+    let video = LazyCell::new(|| mp4_video(wall));
     let hash = hash_file_cached(&cache.join("hashes"), wall, || {
         // A rotation tag can swap the axes. Only skip if neither orientation could fit.
         let fits = |w: u16, h: u16| f64::from(w) >= min_w && f64::from(h) >= min_h;
-        if has_ext(wall, &["mp4", "mov"])
-            && let Some(Mp4Video { width: w, height: h, .. }) = mp4_video(wall)
+        if let Some(Mp4Video { width: w, height: h, .. }) = *video
             && !fits(w, h)
             && !fits(h, w)
         {
@@ -447,7 +440,7 @@ fn size(cache: &Path, wall: &Path, min_w: f64, min_h: f64) -> Option<(i64, i64, 
     })
     .ok()?;
     let dir = cache.join("wallpapers").join(hash);
-    let cached = fill_cache(&dir, wall).ok()?;
+    let cached = fill_cache(&dir, wall, || *video).ok()?;
     // Older thumbnails can lack size.txt. Only the random size filter needs
     // that data, so repair it here and keep the existing thumbnail and colours.
     let size_txt = dir.join("size.txt");
@@ -458,7 +451,7 @@ fn size(cache: &Path, wall: &Path, min_w: f64, min_h: f64) -> Option<(i64, i64, 
     let (w, h) = match dimensions {
         Some((w, h)) if w > 0 && h > 0 => (w, h),
         _ => {
-            let (w, h, _) = video_thumbnail(wall).ok()?;
+            let (w, h, _) = video_thumbnail(wall, *video).ok()?;
             atomic_write(&size_txt, format!("{w} {h}")).ok()?;
             (w, h)
         }

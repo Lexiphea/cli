@@ -336,16 +336,7 @@ impl Ctx {
 
     /// `material.get_colours_for_image`: the dynamic scheme for a thumbnail, cached.
     pub fn image_colours(&self, thumb: &Thumbnail, variant: &str, flavour: &str, mode: &str) -> Result<Colours, Stop> {
-        colours::for_image(
-            &self.p.c_cache,
-            &thumb.path,
-            variant,
-            flavour,
-            mode,
-            thumb.rgb.as_ref(),
-            thumb.hash.as_deref(),
-        )
-        .map_err(|e| match e.kind() {
+        colours::for_image(&self.p.c_cache, thumb, variant, flavour, mode).map_err(|e| match e.kind() {
             io::ErrorKind::NotFound => Stop::Missing,
             _ => fail(format!("cannot generate colours for {}: {e}", thumb.path.display())),
         })

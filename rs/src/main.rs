@@ -227,7 +227,7 @@ fn plan(ctx: &mut Ctx, args: &[String]) -> Result<Next, Stop> {
             if scheme::set(ctx, &a)? { Ok(Next::Apply(theme_ready(ctx)?)) } else { Ok(Next::Done) }
         }
         (Some("wallpaper"), _) => {
-            let (o, more) = parse_rest(
+            let (mut o, more) = parse_rest(
                 &args[1..],
                 &[
                     ('p', "print", Many),
@@ -241,17 +241,15 @@ fn plan(ctx: &mut Ctx, args: &[String]) -> Result<Next, Stop> {
             )?;
             let no_smart = o.contains_key("no-smart");
             // nargs="?" consts: the current wallpaper (read at parse time) and the wallpapers dir
-            let print = match o.get("print") {
-                Some(Some(v)) => Some(v.clone()),
+            let print = match o.remove("print") {
                 Some(None) => wallpaper::current(ctx)?,
-                None => None,
+                value => value.flatten(),
             };
-            let random = match o.get("random") {
-                Some(Some(v)) => Some(v.clone()),
+            let random = match o.remove("random") {
                 Some(None) => Some(ctx.p.wallpapers.to_string_lossy().into_owned()),
-                None => None,
+                value => value.flatten(),
             };
-            let file = o.get("file").cloned().flatten();
+            let file = o.remove("file").flatten();
             // Only truthy (non-empty) values count, as in Command.run
             if let Some(p) = print.filter(|s| !s.is_empty() || !more.is_empty()) {
                 wallpaper::print_colours(ctx, &p, &more, no_smart)?;
@@ -261,7 +259,7 @@ fn plan(ctx: &mut Ctx, args: &[String]) -> Result<Next, Stop> {
                 let set = wallpaper::set(ctx, Path::new(&f), no_smart)?;
                 Ok(Next::ApplyWall(theme_ready(ctx)?, set))
             } else if let Some(dir) = random.filter(|s| !s.is_empty()) {
-                let threshold = match o.get("threshold").cloned().flatten() {
+                let threshold = match o.remove("threshold").flatten() {
                     Some(t) => t
                         .parse()
                         .map_err(|_| Stop::Usage(format!("argument -t/--threshold: invalid float value: '{t}'")))?,
