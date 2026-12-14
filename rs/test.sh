@@ -54,6 +54,24 @@ run wallpaper -p "$SB/media/anim.gif"
 check "wallpaper -p on a GIF prints a scheme" eval 'exit_is 0 && stdout_has "\"colours\""'
 
 reset_sandbox
+link=$SB/media/preview.png
+hashes=$SB/cache/caelestia/hashes
+rm -rf "$hashes"
+ln -s fresh.png "$link"
+run wallpaper -p "$link"
+cp "$ROOT/stdout" "$ROOT/preview"
+run wallpaper -f "$link"
+memos=("$hashes"/*)
+check "preview and apply share one digest through a symlink" \
+    eval 'exit_is 0 && [[ ${#memos[@]} == 1 && -s ${memos[0]} && $(cat "$state/wallpaper/path.txt") == "$SB/media/fresh.png" ]]'
+ln -sfn tiny.png "$link"
+run wallpaper -p "$link"
+cp "$ROOT/stdout" "$ROOT/retargeted"
+run wallpaper -p "$SB/media/tiny.png"
+check "a retargeted link previews the new file" \
+    eval 'exit_is 0 && cmp -s "$ROOT/stdout" "$ROOT/retargeted" && ! cmp -s "$ROOT/preview" "$ROOT/retargeted"'
+
+reset_sandbox
 for _ in 1 2 3; do
     sandbox_run "$RS_BIN" scheme set -n catppuccin -f mocha > /dev/null &
     sandbox_run "$RS_BIN" scheme set -n gruvbox -f hard > /dev/null &

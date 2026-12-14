@@ -357,13 +357,26 @@ pub fn hash_file_cached(memo: &Path, p: &Path, compute: impl FnOnce() -> io::Res
         m.ctime(),
         m.ctime_nsec()
     );
-    let key = memo.join(hex(&Sha256::digest(std::path::absolute(p)?.as_os_str().as_encoded_bytes())));
-    if let Ok(s) = fs::read_to_string(&key)
-        && let Some((st, h)) = s.rsplit_once(' ')
-        && st == stamp
-        && h.len() == 64
+    let key_for = |path: &Path| memo.join(hex(&Sha256::digest(path.as_os_str().as_encoded_bytes())));
+    let lookup = |key: &Path| {
+        let s = fs::read_to_string(key).ok()?;
+        let (st, h) = s.rsplit_once(' ')?;
+        (st == stamp && h.len() == 64).then(|| h.to_owned())
+    };
+    let absolute = std::path::absolute(p)?;
+    let mut key = key_for(&absolute);
+    if let Some(hash) = lookup(&key) {
+        return Ok(hash);
+    }
+    // Setting a wallpaper resolves symlinks. Share that key on a preview or
+    // filter miss without making ordinary cache hits resolve every component.
+    if let Ok(resolved) = fs::canonicalize(p)
+        && resolved != absolute
     {
-        return Ok(h.to_owned());
+        key = key_for(&resolved);
+        if let Some(hash) = lookup(&key) {
+            return Ok(hash);
+        }
     }
     // Stamped before reading, so a file changed mid-hash is hashed again next time
     let h = compute()?;
