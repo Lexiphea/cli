@@ -67,6 +67,7 @@ dependencies = [
  "image",
  "imagesize",
  "jpeg-encoder",
+ "libc",
  "material-colors",
  "mp4box",
  "serde_json",

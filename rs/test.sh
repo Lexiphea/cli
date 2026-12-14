@@ -104,6 +104,42 @@ check "wallpaper -h prints help" eval 'exit_is 0 && stdout_has "usage: caelestia
 run --version
 check "--version" eval 'exit_is 0 && stdout_has "^caelestia-cli 1"'
 
+# A private PID namespace keeps the recorder lookup away from real processes.
+# Block the notification action on a FIFO until the foreground command has exited.
+record_stop() {
+    sandbox_run timeout -k 1 5 unshare --pid --fork --kill-child --mount-proc bash -eu -s -- "$RS_BIN" <<'TEST'
+export PATH="$TMPDIR:$PATH"
+export CAELESTIA_RECORDINGS_DIR="$TMPDIR/saved videos"
+export RECORDING="$XDG_STATE_HOME/caelestia/record/recording.mp4"
+mkdir -p "$(dirname "$RECORDING")"
+ln -s /usr/bin/false "$TMPDIR/gpu-screen-recorder"
+mkfifo "$TMPDIR/action" "$TMPDIR/opened" "$TMPDIR/ready"
+cat > "$TMPDIR/notify-send" <<'SH'
+#!/bin/sh
+echo 42
+cat "$TMPDIR/action"
+SH
+cat > "$TMPDIR/xdg-open" <<'SH'
+#!/bin/sh
+echo "$1" > "$TMPDIR/opened"
+SH
+chmod +x "$TMPDIR/notify-send" "$TMPDIR/xdg-open"
+bash -c 'exec -a gpu-screen-recorder bash -c "$1"' _ '
+    trap "echo complete >> \"$RECORDING\"; exit 0" TERM
+    echo ready > "$TMPDIR/ready"
+    while :; do sleep 0.01; done
+' &
+read -r _ < "$TMPDIR/ready"
+"$1" record
+files=("$CAELESTIA_RECORDINGS_DIR"/*.mp4)
+[[ $(cat "${files[0]}") == complete ]]
+echo watch > "$TMPDIR/action"
+read -r opened < "$TMPDIR/opened"
+[[ $opened == "${files[0]}" ]]
+TEST
+}
+check "record waits for file finalization and handles Watch after returning" record_stop
+
 echo
 echo "passed: $pass  failed: $fail"
 exit $((fail > 0))

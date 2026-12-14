@@ -6,7 +6,9 @@ use crate::util::{Paths, hypr_json, kill_pid, local_timestamp, new_session, noti
 use serde_json::Value;
 use std::env;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, BufRead, BufReader, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread::sleep;
@@ -132,8 +134,10 @@ fn start(p: &Paths, a: &Args, state: &Path) -> Result<(), Stop> {
     let id = notify(&["-p".into(), "Recording started".into(), "Recording...".into()]).map_err(io_fail)?;
     fs::write(state.join("notifid.txt"), &id).map_err(io_fail)?;
 
-    // Report a recorder that dies straight away; one still running after a second is fine
+    // Keep the one-second startup failure check, sleeping until the child exits
+    // or the deadline passes. Fall back to periodic checks without pidfds.
     let end = Instant::now() + Duration::from_secs(1);
+    let child_fd = pidfd(child.id() as i32);
     while Instant::now() < end {
         match child.try_wait().map_err(io_fail)? {
             Some(s) if !s.success() => {
@@ -147,7 +151,12 @@ fn start(p: &Paths, a: &Args, state: &Path) -> Result<(), Stop> {
                 break;
             }
             Some(_) => break,
-            None => sleep(Duration::from_millis(20)),
+            None => {
+                let remaining = end.saturating_duration_since(Instant::now());
+                if !child_fd.as_ref().is_some_and(|fd| wait_pidfd(fd, remaining.as_millis() as i32 + 1)) {
+                    sleep(Duration::from_millis(20));
+                }
+            }
         }
     }
     Ok(())
@@ -193,14 +202,32 @@ fn file_uri(p: &Path) -> String {
     s
 }
 
+fn pidfd(pid: i32) -> Option<OwnedFd> {
+    // SAFETY: pidfd_open takes a PID and flags, and returns a new owned descriptor on success.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0u32) };
+    (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd as i32) })
+}
+
+/// True when poll completed (including a timeout), false to use the portable fallback.
+fn wait_pidfd(fd: &OwnedFd, timeout_ms: i32) -> bool {
+    let mut event = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    // SAFETY: event is a writable one-element array. fd stays open during the call.
+    let result = unsafe { libc::poll(&mut event, 1, timeout_ms) };
+    result == 0 || (result > 0 && event.revents & (libc::POLLIN | libc::POLLHUP) != 0)
+}
+
 fn stop(p: &Paths, a: &Args, state: &Path, pids: &[i32]) -> io::Result<()> {
-    const SIGTERM: i32 = 15;
+    let handles: Vec<_> = pids.iter().copied().map(pidfd).collect();
     for &pid in pids {
-        kill_pid(pid, SIGTERM);
+        kill_pid(pid, libc::SIGTERM);
     }
-    // Wait for the recorder to finish writing, or the file is corrupt
-    while pids.iter().any(|&pid| pid_alive(pid)) {
-        sleep(Duration::from_millis(15));
+    // Wait for every recorder to finish writing before moving the file.
+    for (&pid, fd) in pids.iter().zip(handles) {
+        if !fd.is_some_and(|fd| wait_pidfd(&fd, -1)) {
+            while pid_alive(pid) {
+                sleep(Duration::from_millis(15));
+            }
+        }
     }
 
     let stamp = local_timestamp()?;
@@ -227,16 +254,47 @@ fn stop(p: &Paths, a: &Args, state: &Path, pids: &[i32]) -> io::Result<()> {
         c.wait()?;
     }
 
-    let action = notify(&[
-        "--action=watch=Watch".into(),
-        "--action=open=Open".into(),
-        "--action=delete=Delete".into(),
-        "Recording stopped".into(),
-        format!("Recording saved in {}", path.display()),
-    ])?;
+    saved_notification(&path)
+}
+
+/// Wait for notification delivery, then let the caller start another recording
+/// while the user decides what to do with this one.
+fn saved_notification(path: &Path) -> io::Result<()> {
+    let identity = || fs::symlink_metadata(path).map(|m| (m.dev(), m.ino(), m.ctime(), m.ctime_nsec()));
+    let saved = identity()?;
+    let mut notification = new_session(
+        Command::new("notify-send")
+            .args(["-a", "caelestia-cli", "-p", "--action=watch=Watch", "--action=open=Open", "--action=delete=Delete"])
+            .arg("Recording stopped")
+            .arg(format!("Recording saved in {}", path.display()))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null()),
+    )
+    .spawn()?;
+    // With -p and --action, notify-send prints the notification ID first and
+    // the selected action later. Keep the same reader in case both arrive together.
+    let mut lines = BufReader::new(notification.stdout.take().expect("piped")).lines();
+    let id = lines.next().transpose()?;
+    if id.and_then(|s| s.parse::<u32>().ok()).is_none() {
+        return Err(io::Error::other(format!("notify-send returned no notification ID ({})", notification.wait()?)));
+    }
+    // SAFETY: the record command is single-threaded. Keep the working directory
+    // for relative recording paths and disconnect standard streams from the caller.
+    // The child inherits the action pipe. If fork fails, handle it in the foreground.
+    let foreground = unsafe { libc::daemon(1, 0) } != 0;
+    let action = lines.next().transpose()?;
+    if foreground {
+        notification.wait()?;
+    }
+    let Some(action) = action else { return Ok(()) };
+    // A delayed action must not target a replacement at the same timestamped path.
+    if identity().ok() != Some(saved) {
+        return Ok(());
+    }
     let open = |target: &Path| new_session(Command::new("xdg-open").arg(target)).spawn().map(drop);
     match action.as_str() {
-        "watch" => open(&path)?,
+        "watch" => open(path)?,
         "open" => {
             let shown = Command::new("dbus-send")
                 .args([
@@ -245,15 +303,15 @@ fn stop(p: &Paths, a: &Args, state: &Path, pids: &[i32]) -> io::Result<()> {
                     "--type=method_call",
                     "/org/freedesktop/FileManager1",
                     "org.freedesktop.FileManager1.ShowItems",
-                    &format!("array:string:file://{}", path.display()),
+                    &format!("array:string:{}", file_uri(&fs::canonicalize(path)?)),
                     "string:",
                 ])
                 .status()?;
             if !shown.success() {
-                open(&dir)?;
+                open(path.parent().unwrap_or(Path::new(".")))?;
             }
         }
-        "delete" => fs::remove_file(&path)?,
+        "delete" => fs::remove_file(path)?,
         _ => {}
     }
     Ok(())

@@ -104,6 +104,13 @@ match or needs argument conversion. Starting, stopping and logging still use `qs
 If a connection drops after a call starts, the CLI reports an error. It never retries a
 sent call, since repeating a toggle could undo it.
 
+### Screen recording
+
+When stopping a recording, `caelestia record` waits for the recorder to finish writing,
+saves the file and waits for the desktop to accept the notification. You can start a
+new recording while the previous notification is still visible. Watch, Open and Delete
+run in the background, so later action failures cannot change the command's exit status.
+
 ### User templates
 
 Custom user templates can be defined in `~/.config/caelestia/templates/`.
