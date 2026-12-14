@@ -113,6 +113,44 @@ check "lower threshold accepts the same MP4" \
     eval 'exit_is 0 && [[ -s $memo && $(cat "$state/wallpaper/path.txt") == "$small/test.mp4" ]] && consistent'
 
 reset_sandbox
+video=$SB/walls/video/vortex.mp4
+vc=$(wall_cache "$video")
+run wallpaper -p "$video"
+cp "$ROOT/stdout" "$ROOT/video-preview"
+cp "$vc/size.txt" "$ROOT/video-size"
+rm "$vc/size.txt"
+: > "$LOG"
+run wallpaper -p "$video"
+check "a video preview reuses an older thumbnail without size metadata" \
+    eval 'exit_is 0 && cmp -s "$ROOT/stdout" "$ROOT/video-preview" && ! grep -q "^ffmpeg " "$LOG"'
+run wallpaper -f "$video"
+check "applying the video also skips decoding" eval 'exit_is 0 && ! grep -q "^ffmpeg " "$LOG"'
+set_current_wall "$SB/walls/video/current.jpg"
+run wallpaper -r "$SB/walls/video"
+check "filtered random selection restores the missing video dimensions" \
+    eval 'exit_is 0 && cmp -s "$vc/size.txt" "$ROOT/video-size" && grep -q "^ffmpeg -nofind_stream_info " "$LOG"'
+
+# Simulate ffmpeg accepting the option but producing no frame. A normal
+# decode must still give the same thumbnail and scheme.
+mkdir "$SB/tmp/fallback"
+cat > "$SB/tmp/fallback/ffmpeg" <<'SH'
+#!/bin/sh
+if [ "$1" = -nofind_stream_info ]; then
+    echo quick >> "$SHIM_LOG"
+    exit 0
+fi
+echo normal >> "$SHIM_LOG"
+exec /usr/bin/ffmpeg "$@"
+SH
+chmod +x "$SB/tmp/fallback/ffmpeg"
+rm "$vc/thumbnail.jpg"
+RUN_ENV=(PATH="$SB/tmp/fallback:$BIN:/usr/bin")
+run wallpaper -p "$video"
+RUN_ENV=()
+check "an empty fast decode falls back to normal stream probing" \
+    eval 'exit_is 0 && grep -qx quick "$LOG" && grep -qx normal "$LOG" && cmp -s "$ROOT/stdout" "$ROOT/video-preview"'
+
+reset_sandbox
 run scheme set --nam nord
 check "abbreviated option: usage error" eval 'exit_is 2 && grep -q "unrecognized arguments: --nam" "$ROOT/stderr"'
 run wallpaper -f

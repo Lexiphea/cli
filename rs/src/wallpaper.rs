@@ -41,7 +41,7 @@ struct CachedWall {
     dir: PathBuf,
     thumb_rgb: Option<RgbImage>,
     thumb_hash: Option<String>,
-    smart: Option<(String, String)>,
+    smart: (String, String),
 }
 
 /// The wallpaper's cache dir, holding its thumbnail and smart.json, filling in whatever is missing.
@@ -53,16 +53,14 @@ fn cache_dir(ctx: &Ctx, wall: &Path) -> Result<CachedWall, Stop> {
 
 fn fill_cache(cache: PathBuf, wall: &Path) -> io::Result<CachedWall> {
     let thumb = cache.join("thumbnail.jpg");
-    // A video's entry also holds its size, for the `-r` filter. Entries from older versions lack it.
-    let size_txt = cache.join("size.txt");
     let mut encoded_jpg = None;
     let mut thumb_hash = None;
-    if !thumb.exists() || (is_video(wall) && !size_txt.exists()) {
+    if !thumb.exists() {
         // As Pillow saves it: quality 75, chroma averaged over 2x2 blocks (4:2:0). That averaging
         // shifts the best colour on some wallpapers, so it matters for matching Python's picks.
         let small = if is_video(wall) {
             let (w, h, thumb_img) = video_thumbnail(wall)?;
-            atomic_write(&size_txt, format!("{w} {h}"))?;
+            atomic_write(&cache.join("size.txt"), format!("{w} {h}"))?;
             thumb_img
         } else {
             thumbnail(decode(wall)?)
@@ -78,8 +76,9 @@ fn fill_cache(cache: PathBuf, wall: &Path) -> io::Result<CachedWall> {
         encoded_jpg = Some(jpg);
     }
     let mut thumb_rgb = None;
-    let mut smart_pair = None;
-    if smart_opts(&cache).is_err() {
+    let smart_pair = if let Some(pair) = smart_opts(&cache) {
+        pair
+    } else {
         let rgb = match &encoded_jpg {
             Some(jpg) => {
                 image::load_from_memory_with_format(jpg, ImageFormat::Jpeg).map_err(io::Error::other)?.into_rgb8()
@@ -91,9 +90,9 @@ fn fill_cache(cache: PathBuf, wall: &Path) -> io::Result<CachedWall> {
         m.insert("variant".into(), variant.into());
         m.insert("mode".into(), mode.into());
         atomic_write(&cache.join("smart.json"), dumps(&Value::Object(m)))?;
-        smart_pair = Some((mode.to_owned(), variant.to_owned()));
         thumb_rgb = Some(rgb);
-    }
+        (mode.to_owned(), variant.to_owned())
+    };
     Ok(CachedWall { dir: cache, thumb_rgb, thumb_hash, smart: smart_pair })
 }
 
@@ -149,13 +148,30 @@ fn parse_ppm_p6(buf: &[u8]) -> io::Result<(u32, u32, &[u8])> {
 /// A video's first frame, piped from ffmpeg as PPM and downsampled straight from stdout without
 /// copying the full frame.
 fn video_thumbnail(wall: &Path) -> io::Result<(u32, u32, RgbImage)> {
-    let o = Command::new("ffmpeg")
+    // A single AVC track in an MP4 describes its decoder in the container.
+    // Skip probing later frames, but retry normally if ffmpeg needs more information.
+    if has_ext(wall, &["mp4", "mov"])
+        && mp4_video(wall).is_some_and(|v| v.avc)
+        && let Ok(frame) = decode_frame(wall, true)
+    {
+        return Ok(frame);
+    }
+    decode_frame(wall, false)
+}
+
+fn decode_frame(wall: &Path, quick: bool) -> io::Result<(u32, u32, RgbImage)> {
+    let mut cmd = Command::new("ffmpeg");
+    if quick {
+        cmd.arg("-nofind_stream_info").stderr(Stdio::null());
+    } else {
+        cmd.stderr(Stdio::inherit());
+    }
+    let o = cmd
         // One decoder thread: the multi-threaded default decodes frames past the first
         .args(["-loglevel", "error", "-threads", "1", "-i"])
         .arg(wall)
         .args(["-frames:v", "1", "-f", "image2pipe", "-c:v", "ppm", "-"])
         .stdin(Stdio::null())
-        .stderr(Stdio::inherit())
         .output()?;
     if !o.status.success() {
         return Err(io::Error::other("ffmpeg failed"));
@@ -272,11 +288,9 @@ fn smart(img: &RgbImage) -> (&'static str, &'static str) {
 }
 
 /// `get_smart_opts` from smart.json: (mode, variant).
-fn smart_opts(cache: &Path) -> Result<(String, String), Stop> {
-    let path = cache.join("smart.json");
-    let v: Option<Value> = fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok());
-    let field = |k| v.as_ref()?.get(k)?.as_str().map(str::to_owned);
-    field("mode").zip(field("variant")).ok_or_else(|| fail(format!("invalid {}", path.display())))
+fn smart_opts(cache: &Path) -> Option<(String, String)> {
+    let v: Value = serde_json::from_slice(&fs::read(cache.join("smart.json")).ok()?).ok()?;
+    Some((v["mode"].as_str()?.to_owned(), v["variant"].as_str()?.to_owned()))
 }
 
 /// `wallpaper -p`: print the scheme a wallpaper would give.
@@ -288,13 +302,7 @@ pub fn print_colours(ctx: &mut Ctx, wall: &str, no_smart: bool) -> Result<(), St
     }
     let cached = cache_dir(ctx, wall)?;
     let cur = ctx.cur();
-    let (mode, variant) = if no_smart {
-        (cur.mode.clone(), cur.variant.clone())
-    } else if let Some(pair) = cached.smart {
-        pair
-    } else {
-        smart_opts(&cached.dir)?
-    };
+    let (mode, variant) = if no_smart { (cur.mode.clone(), cur.variant.clone()) } else { cached.smart };
     let flavour = cur.flavour.clone();
     let thumb = cached.dir.join("thumbnail.jpg");
     ctx.thumb = thumb.clone();
@@ -338,10 +346,7 @@ fn set_with_cache(ctx: &mut Ctx, wall: &Path, no_smart: bool, pre_cached: Option
 
     ctx.load_scheme()?;
     if ctx.cur().name == "dynamic" && !no_smart {
-        let (mode, variant) = match cached.smart {
-            Some(pair) => pair,
-            None => smart_opts(&cached.dir)?,
-        };
+        let (mode, variant) = cached.smart;
         ctx.set_mode(&mode)?;
         ctx.set_variant(&variant)?;
     }
@@ -349,9 +354,15 @@ fn set_with_cache(ctx: &mut Ctx, wall: &Path, no_smart: bool, pre_cached: Option
     Ok(WallSet { wall: wall_str, thumb: thumb.to_string_lossy().into_owned() })
 }
 
+struct Mp4Video {
+    width: u16,
+    height: u16,
+    avc: bool,
+}
+
 /// Inspect only the track types and sample descriptions. Leave ambiguous files (including
 /// multiple video tracks or changing resolutions) to ffmpeg, which selects the actual frame.
-fn mp4_dimensions(wall: &Path) -> Option<(u16, u16)> {
+fn mp4_video(wall: &Path) -> Option<Mp4Video> {
     use mp4box::registry::{HdlrDecoder, StsdDecoder};
     use mp4box::{BoxKey, FourCC, Registry, StructuredData, get_boxes_with_registry};
 
@@ -365,7 +376,7 @@ fn mp4_dimensions(wall: &Path) -> Option<(u16, u16)> {
         parent.children.as_ref()?.iter().find(|b| b.typ == name)
     }
     let movie = boxes.iter().find(|b| b.typ == "moov")?;
-    let mut dimensions = None;
+    let mut video = None;
     for track in movie.children.as_ref()?.iter().filter(|b| b.typ == "trak") {
         let media = child(track, "mdia")?;
         let StructuredData::HandlerReference(handler) = child(media, "hdlr")?.structured_data.as_ref()? else {
@@ -380,12 +391,12 @@ fn mp4_dimensions(wall: &Path) -> Option<(u16, u16)> {
         };
         let [entry] = desc.entries.as_slice() else { return None };
         let (w, h) = (entry.width?, entry.height?);
-        if dimensions.is_some() || desc.entry_count != 1 || w == 0 || h == 0 {
+        if video.is_some() || desc.entry_count != 1 || w == 0 || h == 0 {
             return None;
         }
-        dimensions = Some((w, h));
+        video = Some(Mp4Video { width: w, height: h, avc: entry.codec == "avc1" });
     }
-    dimensions
+    video
 }
 
 /// `get_size` for the size filter. None means Python's check_wall would return False.
@@ -400,7 +411,7 @@ fn size(cache: &Path, wall: &Path, min_w: f64, min_h: f64) -> Option<(i64, i64, 
         // A rotation tag can swap the axes. Only skip if neither orientation could fit.
         let fits = |w: u16, h: u16| f64::from(w) >= min_w && f64::from(h) >= min_h;
         if has_ext(wall, &["mp4", "mov"])
-            && let Some((w, h)) = mp4_dimensions(wall)
+            && let Some(Mp4Video { width: w, height: h, .. }) = mp4_video(wall)
             && !fits(w, h)
             && !fits(h, w)
         {
@@ -410,9 +421,22 @@ fn size(cache: &Path, wall: &Path, min_w: f64, min_h: f64) -> Option<(i64, i64, 
     })
     .ok()?;
     let cached = fill_cache(cache.join("wallpapers").join(hash), wall).ok()?;
-    let text = fs::read_to_string(cached.dir.join("size.txt")).ok()?;
-    let (w, h) = text.split_once(' ')?;
-    Some((w.parse().ok()?, h.parse().ok()?, Some(cached)))
+    // Older thumbnails can lack size.txt. Only the random size filter needs
+    // that data, so repair it here and keep the existing thumbnail and colours.
+    let size_txt = cached.dir.join("size.txt");
+    let dimensions = fs::read_to_string(&size_txt).ok().and_then(|text| {
+        let (w, h) = text.split_once(' ')?;
+        Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?))
+    });
+    let (w, h) = match dimensions {
+        Some((w, h)) if w > 0 && h > 0 => (w, h),
+        _ => {
+            let (w, h, _) = video_thumbnail(wall).ok()?;
+            atomic_write(&size_txt, format!("{w} {h}")).ok()?;
+            (w, h)
+        }
+    };
+    Some((i64::from(w), i64::from(h), Some(cached)))
 }
 
 /// `directory.rglob("*")` filtered by `is_valid_wallpaper`: symlinked files count, symlinked dirs aren't entered.
