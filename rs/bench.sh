@@ -8,6 +8,18 @@ RS=${2:-$RS_BIN}
 ensure_template
 reset_sandbox
 
+# Two random draws don't warm a whole directory. Prime every candidate, including
+# the file stamps that let the CLI reuse a thumbnail without hashing the source.
+sandbox_run bash -eu -c '
+    shopt -s nocasematch
+    while IFS= read -r -d "" file; do
+        case "$file" in
+            *.jpg|*.jpeg|*.png|*.webp|*.tif|*.tiff|*.gif|*.mp4|*.mkv|*.webm|*.mov|*.avi)
+                "$1" wallpaper -p "$file" >/dev/null ;;
+        esac
+    done < <(find "$2" "$3" -xtype f -print0)
+' bash "$RS" "$WALLS" "$SB/walls/pair"
+
 cmds=(
     "scheme get"
     "scheme list"
@@ -27,7 +39,7 @@ runs, cmd = int(sys.argv[1]), sys.argv[2:]
 ts = []
 for i in range(runs + 2):
     t = time.perf_counter_ns()
-    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(cmd, stdout=subprocess.DEVNULL, check=True)
     if i >= 2:
         ts.append((time.perf_counter_ns() - t) / 1e6)
 print(f"{statistics.median(ts):.2f}")
@@ -38,5 +50,6 @@ printf '%-62s %8s\n' command ms
 printf '%-62s %8s\n' "(spawn floor: /usr/bin/true)" "$(median /usr/bin/true)"
 for c in "${cmds[@]}"; do
     # shellcheck disable=SC2086
-    printf '%-62s %8s\n' "${c/$WALLS\//}" "$(median "$RS" $c)"
+    elapsed=$(median "$RS" $c)
+    printf '%-62s %8s\n' "${c/$WALLS\//}" "$elapsed"
 done
