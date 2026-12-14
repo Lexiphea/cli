@@ -1,12 +1,13 @@
 //! Wallpapers, ported from the Python CLI's `utils/wallpaper.py` and `subcommands/wallpaper.py`.
 
-use crate::scheme::{Ctx, Effect, Scheme, Stop, fail};
-use crate::util::{atomic_write, dumps, hash_bytes, hash_file_cached, hypr_json, rand_below};
+use crate::scheme::{Ctx, Effect, Scheme, Stop, Thumbnail, fail};
+use crate::util::{atomic_write, dumps, hash_bytes, hash_file, hash_file_cached, hypr_json, rand_below};
 use image::{DynamicImage, GenericImageView, ImageFormat, ImageReader, Pixel, RgbImage};
 use jpeg_encoder::{ChromaSubsamplingMethod, ColorType, Encoder, SamplingFactor};
 use material_colors::color::Rgb;
 use material_colors::hct::Hct;
-use serde_json::{Map, Value};
+use serde_json::{Value, json};
+use std::cell::LazyCell;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -38,36 +39,29 @@ fn not_valid(wall: &Path) -> Stop {
 /// Cached wallpaper metadata returned by [`fill_cache`], carrying any in-memory thumbnail/smart
 /// result from a cold fill so callers don't immediately re-read and re-decode `thumbnail.jpg`.
 struct CachedWall {
-    dir: PathBuf,
-    thumb_rgb: Option<RgbImage>,
-    thumb_hash: Option<String>,
-    smart: Option<(String, String)>,
+    thumb: Thumbnail,
+    smart: (String, String),
 }
 
-/// The wallpaper's cache dir, holding its thumbnail and smart.json, filling in whatever is missing.
-/// Animated wallpapers go by their first frame.
-fn cache_dir(ctx: &Ctx, wall: &Path) -> Result<CachedWall, Stop> {
-    fill_cache(&ctx.p.c_cache.join("wallpapers"), wall)
+fn cached_wall(ctx: &Ctx, wall: &Path) -> Result<CachedWall, Stop> {
+    hash_file_cached(&ctx.p.c_cache.join("hashes"), wall, || hash_file(wall))
+        .and_then(|hash| fill_cache(&ctx.p.c_cache.join("wallpapers").join(hash), wall, || mp4_video(wall)))
         .map_err(|e| fail(format!("cannot cache {}: {e}", wall.display())))
 }
 
-fn fill_cache(walls: &Path, wall: &Path) -> io::Result<CachedWall> {
-    let cache = walls.join(hash_file_cached(&walls.with_file_name("hashes"), wall)?);
+fn fill_cache(cache: &Path, wall: &Path, probe: impl FnOnce() -> Option<Mp4Video>) -> io::Result<CachedWall> {
     let thumb = cache.join("thumbnail.jpg");
-    // A video's entry also holds its size, for the `-r` filter. Entries from older versions lack it.
-    let size_txt = cache.join("size.txt");
-    let mut encoded_jpg = None;
-    let mut thumb_hash = None;
-    if !thumb.exists() || (is_video(wall) && !size_txt.exists()) {
-        // As Pillow saves it: quality 75, chroma averaged over 2x2 blocks (4:2:0). That averaging
-        // shifts the best colour on some wallpapers, so it matters for matching Python's picks.
+    let encoded_jpg = if thumb.exists() {
+        None
+    } else {
         let small = if is_video(wall) {
-            let (w, h, thumb_img) = video_thumbnail(wall)?;
-            atomic_write(&size_txt, format!("{w} {h}"))?;
+            let (w, h, thumb_img) = video_thumbnail(wall, probe())?;
+            atomic_write(&cache.join("size.txt"), format!("{w} {h}"))?;
             thumb_img
         } else {
             thumbnail(decode(wall)?)
         };
+        // Match Pillow's quality and 4:2:0 chroma averaging, which affect the colour pick.
         let mut jpg = Vec::new();
         let mut enc = Encoder::new(&mut jpg, 75);
         enc.set_sampling_factor(SamplingFactor::R_4_2_0);
@@ -75,27 +69,20 @@ fn fill_cache(walls: &Path, wall: &Path) -> io::Result<CachedWall> {
         let size = |n: u32| u16::try_from(n).map_err(io::Error::other);
         enc.encode(&small, size(small.width())?, size(small.height())?, ColorType::Rgb).map_err(io::Error::other)?;
         atomic_write(&thumb, &jpg)?;
-        thumb_hash = Some(hash_bytes(&jpg));
-        encoded_jpg = Some(jpg);
+        Some(jpg)
+    };
+    let mut thumb = Thumbnail { path: thumb, hash: encoded_jpg.as_deref().map(hash_bytes), rgb: None };
+    if let Some(smart) = smart_opts(cache) {
+        return Ok(CachedWall { thumb, smart });
     }
-    let mut thumb_rgb = None;
-    let mut smart_pair = None;
-    if smart_opts(&cache).is_err() {
-        let rgb = match &encoded_jpg {
-            Some(jpg) => {
-                image::load_from_memory_with_format(jpg, ImageFormat::Jpeg).map_err(io::Error::other)?.into_rgb8()
-            }
-            None => decode(&thumb)?.into_rgb8(),
-        };
-        let (variant, mode) = smart(&rgb);
-        let mut m = Map::new();
-        m.insert("variant".into(), variant.into());
-        m.insert("mode".into(), mode.into());
-        atomic_write(&cache.join("smart.json"), dumps(&Value::Object(m)))?;
-        smart_pair = Some((mode.to_owned(), variant.to_owned()));
-        thumb_rgb = Some(rgb);
-    }
-    Ok(CachedWall { dir: cache, thumb_rgb, thumb_hash, smart: smart_pair })
+    let rgb = match &encoded_jpg {
+        Some(jpg) => image::load_from_memory_with_format(jpg, ImageFormat::Jpeg).map_err(io::Error::other)?.into_rgb8(),
+        None => decode(&thumb.path)?.into_rgb8(),
+    };
+    let (mode, variant) = smart(&rgb);
+    atomic_write(&cache.join("smart.json"), dumps(&json!({"variant": variant, "mode": mode})))?;
+    thumb.rgb = Some(rgb);
+    Ok(CachedWall { thumb, smart: (mode.to_owned(), variant.to_owned()) })
 }
 
 fn decode(p: &Path) -> io::Result<DynamicImage> {
@@ -149,14 +136,30 @@ fn parse_ppm_p6(buf: &[u8]) -> io::Result<(u32, u32, &[u8])> {
 
 /// A video's first frame, piped from ffmpeg as PPM and downsampled straight from stdout without
 /// copying the full frame.
-fn video_thumbnail(wall: &Path) -> io::Result<(u32, u32, RgbImage)> {
-    let o = Command::new("ffmpeg")
+fn video_thumbnail(wall: &Path, video: Option<Mp4Video>) -> io::Result<(u32, u32, RgbImage)> {
+    // A single AVC track in an MP4 describes its decoder in the container.
+    // Skip probing later frames, but retry normally if ffmpeg needs more information.
+    if video.is_some_and(|v| v.avc)
+        && let Ok(frame) = decode_frame(wall, true)
+    {
+        return Ok(frame);
+    }
+    decode_frame(wall, false)
+}
+
+fn decode_frame(wall: &Path, quick: bool) -> io::Result<(u32, u32, RgbImage)> {
+    let mut cmd = Command::new("ffmpeg");
+    if quick {
+        cmd.arg("-nofind_stream_info").stderr(Stdio::null());
+    } else {
+        cmd.stderr(Stdio::inherit());
+    }
+    let o = cmd
         // One decoder thread: the multi-threaded default decodes frames past the first
         .args(["-loglevel", "error", "-threads", "1", "-i"])
         .arg(wall)
         .args(["-frames:v", "1", "-f", "image2pipe", "-c:v", "ppm", "-"])
         .stdin(Stdio::null())
-        .stderr(Stdio::inherit())
         .output()?;
     if !o.status.success() {
         return Err(io::Error::other("ffmpeg failed"));
@@ -239,7 +242,7 @@ fn thumbnail(img: DynamicImage) -> RgbImage {
     RgbImage::from_fn(tw, th, |x, y| img.get_pixel(xs[x as usize], ys[y as usize]).to_rgb())
 }
 
-/// `get_smart_opts`: (variant, mode). The variant follows how colourful the thumbnail is; the mode
+/// `get_smart_opts`: (mode, variant). The variant follows how colourful the thumbnail is; the mode
 /// whether its average colour is light.
 fn smart(img: &RgbImage) -> (&'static str, &'static str) {
     let n = f64::from(img.width() * img.height());
@@ -269,40 +272,63 @@ fn smart(img: &RgbImage) -> (&'static str, &'static str) {
     };
     let [r, g, b] = sum.map(|s| (s as f64 / n).round() as u8);
     let mode = if Hct::new(Rgb::new(r, g, b)).get_tone() > 60.0 { "light" } else { "dark" };
-    (variant, mode)
+    (mode, variant)
 }
 
 /// `get_smart_opts` from smart.json: (mode, variant).
-fn smart_opts(cache: &Path) -> Result<(String, String), Stop> {
-    let path = cache.join("smart.json");
-    let v: Option<Value> = fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok());
-    let field = |k| v.as_ref()?.get(k)?.as_str().map(str::to_owned);
-    field("mode").zip(field("variant")).ok_or_else(|| fail(format!("invalid {}", path.display())))
+fn smart_opts(cache: &Path) -> Option<(String, String)> {
+    let v: Value = serde_json::from_slice(&fs::read(cache.join("smart.json")).ok()?).ok()?;
+    Some((v["mode"].as_str()?.to_owned(), v["variant"].as_str()?.to_owned()))
 }
 
-/// `wallpaper -p`: print the scheme a wallpaper would give.
-pub fn print_colours(ctx: &mut Ctx, wall: &str, no_smart: bool) -> Result<(), Stop> {
-    ctx.load_scheme()?;
+/// A preview reads the scheme snapshot without changing the current thumbnail.
+fn preview(ctx: &Ctx, wall: &str, no_smart: bool) -> Result<String, Stop> {
     let wall = Path::new(wall);
     if !is_valid(wall) {
         return Err(not_valid(wall));
     }
-    let cached = cache_dir(ctx, wall)?;
+    let cached = cached_wall(ctx, wall)?;
     let cur = ctx.cur();
-    let (mode, variant) = if no_smart {
-        (cur.mode.clone(), cur.variant.clone())
-    } else if let Some(pair) = cached.smart {
-        pair
-    } else {
-        smart_opts(&cached.dir)?
-    };
+    let (mode, variant) = if no_smart { (cur.mode.clone(), cur.variant.clone()) } else { cached.smart };
     let flavour = cur.flavour.clone();
-    let thumb = cached.dir.join("thumbnail.jpg");
-    ctx.thumb = thumb.clone();
-    ctx.thumb_rgb = cached.thumb_rgb;
-    ctx.thumb_hash = cached.thumb_hash;
-    let colours = ctx.image_colours(&thumb, &variant, &flavour, &mode)?;
-    ctx.print(Scheme { name: "dynamic".into(), flavour, mode, variant, colours, notify: false }.to_json());
+    let colours = ctx.image_colours(&cached.thumb, &variant, &flavour, &mode)?;
+    Ok(Scheme { name: "dynamic".into(), flavour, mode, variant, colours, notify: false }.to_json())
+}
+
+/// `wallpaper -p`: one JSON line per input, in argument order.
+pub fn print_colours(ctx: &mut Ctx, first: &str, more: &[String], no_smart: bool) -> Result<(), Stop> {
+    ctx.load_scheme()?;
+    if more.is_empty() {
+        ctx.print(preview(ctx, first, no_smart)?);
+        return Ok(());
+    }
+
+    // Bound simultaneous full-resolution decodes. Workers share the same
+    // read-only scheme and claim the next path as soon as they finish a file.
+    let workers = std::thread::available_parallelism().map_or(1, usize::from).min(4).min(more.len() + 1);
+    let paths = std::iter::once(first).chain(more.iter().map(String::as_str));
+    let mut results: Vec<_> = paths.clone().map(|_| None).collect();
+    let jobs = std::sync::Mutex::new(Some(paths.zip(&mut results)));
+    let work = || loop {
+        let Some((path, slot)) = jobs.lock().unwrap().as_mut().and_then(Iterator::next) else { break };
+        let result = preview(ctx, path, no_smart);
+        let failed = result.is_err();
+        *slot = Some(result);
+        if failed {
+            // Earlier paths are already running. Let them finish, then report errors in input order.
+            *jobs.lock().unwrap() = None;
+            break;
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 1..workers {
+            scope.spawn(work);
+        }
+        work();
+    });
+    for result in results.into_iter().flatten() {
+        ctx.print(result?);
+    }
     Ok(())
 }
 
@@ -326,42 +352,111 @@ fn set_with_cache(ctx: &mut Ctx, wall: &Path, no_smart: bool, pre_cached: Option
     let wall_str = wall.to_str().ok_or_else(|| fail(format!("{} is not UTF-8", wall.display())))?.to_owned();
     let cached = match pre_cached {
         Some(c) => c,
-        None => cache_dir(ctx, &wall)?,
+        None => cached_wall(ctx, &wall)?,
     };
     let dir = ctx.p.wall_dir();
     ctx.effects.push(Effect::Text(dir.join("path.txt"), wall_str.clone()));
-    ctx.effects.push(Effect::Link(dir.join("current"), wall.clone()));
-    let thumb = cached.dir.join("thumbnail.jpg");
-    ctx.effects.push(Effect::Link(dir.join("thumbnail.jpg"), thumb.clone()));
-    ctx.thumb = thumb.clone();
-    ctx.thumb_rgb = cached.thumb_rgb;
-    ctx.thumb_hash = cached.thumb_hash;
+    ctx.effects.push(Effect::Link(dir.join("current"), wall));
+    ctx.effects.push(Effect::Link(dir.join("thumbnail.jpg"), cached.thumb.path.clone()));
+    ctx.thumb = cached.thumb;
 
     ctx.load_scheme()?;
     if ctx.cur().name == "dynamic" && !no_smart {
-        let (mode, variant) = match cached.smart {
-            Some(pair) => pair,
-            None => smart_opts(&cached.dir)?,
-        };
+        let (mode, variant) = cached.smart;
         ctx.set_mode(&mode)?;
         ctx.set_variant(&variant)?;
     }
     ctx.update()?;
-    Ok(WallSet { wall: wall_str, thumb: thumb.to_string_lossy().into_owned() })
+    Ok(WallSet { wall: wall_str, thumb: ctx.thumb.path.to_string_lossy().into_owned() })
+}
+
+#[derive(Clone, Copy)]
+struct Mp4Video {
+    width: u16,
+    height: u16,
+    avc: bool,
+}
+
+/// Inspect only the track types and sample descriptions. Leave ambiguous files (including
+/// multiple video tracks or changing resolutions) to ffmpeg, which selects the actual frame.
+fn mp4_video(wall: &Path) -> Option<Mp4Video> {
+    use mp4box::registry::{HdlrDecoder, StsdDecoder};
+    use mp4box::{BoxKey, FourCC, Registry, StructuredData, get_boxes_with_registry};
+
+    if !has_ext(wall, &["mp4", "mov"]) {
+        return None;
+    }
+    let mut file = fs::File::open(wall).ok()?;
+    let len = file.metadata().ok()?.len();
+    let registry = Registry::new()
+        .with_decoder(BoxKey::FourCC(FourCC(*b"hdlr")), "hdlr", Box::new(HdlrDecoder))
+        .with_decoder(BoxKey::FourCC(FourCC(*b"stsd")), "stsd", Box::new(StsdDecoder));
+    let boxes = get_boxes_with_registry(&mut file, len, true, &registry).ok()?;
+    fn child<'a>(parent: &'a mp4box::Box, name: &str) -> Option<&'a mp4box::Box> {
+        parent.children.as_ref()?.iter().find(|b| b.typ == name)
+    }
+    let movie = boxes.iter().find(|b| b.typ == "moov")?;
+    let mut video = None;
+    for track in movie.children.as_ref()?.iter().filter(|b| b.typ == "trak") {
+        let media = child(track, "mdia")?;
+        let StructuredData::HandlerReference(handler) = child(media, "hdlr")?.structured_data.as_ref()? else {
+            return None;
+        };
+        if handler.handler_type != "vide" {
+            continue;
+        }
+        let table = child(child(media, "minf")?, "stbl")?;
+        let StructuredData::SampleDescription(desc) = child(table, "stsd")?.structured_data.as_ref()? else {
+            return None;
+        };
+        let [entry] = desc.entries.as_slice() else { return None };
+        let (w, h) = (entry.width?, entry.height?);
+        if video.is_some() || desc.entry_count != 1 || w == 0 || h == 0 {
+            return None;
+        }
+        video = Some(Mp4Video { width: w, height: h, avc: entry.codec == "avc1" });
+    }
+    video
 }
 
 /// `get_size` for the size filter. None means Python's check_wall would return False.
 /// For videos, also returns the [`CachedWall`] so `wallpaper -r` doesn't fill the cache twice.
-fn size(walls: &Path, wall: &Path) -> Option<(i64, i64, Option<CachedWall>)> {
+fn size(cache: &Path, wall: &Path, min_w: f64, min_h: f64) -> Option<(i64, i64, Option<CachedWall>)> {
     if !is_video(wall) {
         return imagesize::size(wall).ok().map(|s| (s.width as i64, s.height as i64, None));
     }
-    // A video's size is saved with its thumbnail. Both come from its first frame, which a video
-    // that fits needs anyway.
-    let cached = fill_cache(walls, wall).ok()?;
-    let text = fs::read_to_string(cached.dir.join("size.txt")).ok()?;
-    let (w, h) = text.split_once(' ')?;
-    Some((w.parse().ok()?, h.parse().ok()?, Some(cached)))
+    // Probe once if filtering or first-frame decoding needs the header. Skip it on a cache hit.
+    let video = LazyCell::new(|| mp4_video(wall));
+    let hash = hash_file_cached(&cache.join("hashes"), wall, || {
+        // A rotation tag can swap the axes. Only skip if neither orientation could fit.
+        let fits = |w: u16, h: u16| f64::from(w) >= min_w && f64::from(h) >= min_h;
+        if let Some(Mp4Video { width: w, height: h, .. }) = *video
+            && !fits(w, h)
+            && !fits(h, w)
+        {
+            return Err(io::Error::other("video too small"));
+        }
+        hash_file(wall)
+    })
+    .ok()?;
+    let dir = cache.join("wallpapers").join(hash);
+    let cached = fill_cache(&dir, wall, || *video).ok()?;
+    // Older thumbnails can lack size.txt. Only the random size filter needs
+    // that data, so repair it here and keep the existing thumbnail and colours.
+    let size_txt = dir.join("size.txt");
+    let dimensions = fs::read_to_string(&size_txt).ok().and_then(|text| {
+        let (w, h) = text.split_once(' ')?;
+        Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?))
+    });
+    let (w, h) = match dimensions {
+        Some((w, h)) if w > 0 && h > 0 => (w, h),
+        _ => {
+            let (w, h, _) = video_thumbnail(wall, *video).ok()?;
+            atomic_write(&size_txt, format!("{w} {h}")).ok()?;
+            (w, h)
+        }
+    };
+    Some((i64::from(w), i64::from(h), Some(cached)))
 }
 
 /// `directory.rglob("*")` filtered by `is_valid_wallpaper`: symlinked files count, symlinked dirs aren't entered.
@@ -411,12 +506,11 @@ pub fn random(ctx: &mut Ctx, a: &RandomArgs) -> Result<WallSet, Stop> {
             min = Some((dim("width")? as f64 * a.threshold, dim("height")? as f64 * a.threshold));
         }
     }
-    let cache = ctx.p.c_cache.join("wallpapers");
     let check_fit = |wall: &Path| -> Option<Option<CachedWall>> {
         match min {
             None => Some(None),
             Some((min_w, min_h)) => {
-                let (w, h, cached) = size(&cache, wall)?;
+                let (w, h, cached) = size(&ctx.p.c_cache, wall, min_w, min_h)?;
                 (w as f64 >= min_w && h as f64 >= min_h).then_some(cached)
             }
         }

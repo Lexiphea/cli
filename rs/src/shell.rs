@@ -1,4 +1,6 @@
-//! `caelestia shell`: start, stop or message the Quickshell config through `qs`.
+//! `caelestia shell`: start, stop or message the Quickshell config.
+
+mod ipc;
 
 use crate::scheme::{Stop, fail};
 use crate::util::{Paths, kill_pid, pid_alive, warn};
@@ -35,6 +37,10 @@ pub fn run(p: &Paths, a: &Args) -> Result<(), Stop> {
     let noise = format!("Cannot open: file://{}/imagecache/", p.c_cache.display());
     let rules = a.log_rules.as_deref();
     if a.show {
+        if let Some(list) = ipc::show(p) {
+            crate::util::out(&list);
+            return Ok(());
+        }
         Err(exec_qs(&["ipc", "show"]))
     } else if a.log {
         let mut args = vec!["log"];
@@ -47,6 +53,9 @@ pub fn run(p: &Paths, a: &Args) -> Result<(), Stop> {
         stop_instances()?;
         start(a, &noise)
     } else if !a.message.is_empty() {
+        if let Some(result) = ipc::call(p, &a.message) {
+            return result.map_err(|e| fail(format!("shell IPC: {e}")));
+        }
         let mut args = vec!["ipc", "call"];
         args.extend(a.message.iter().map(String::as_str));
         Err(exec_qs(&args))

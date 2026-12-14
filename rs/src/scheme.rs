@@ -76,15 +76,19 @@ impl Scheme {
     }
 }
 
+/// Keep each thumbnail with its own decoded pixels and hash during a cold cache fill.
+pub struct Thumbnail {
+    pub path: PathBuf,
+    pub rgb: Option<RgbImage>,
+    pub hash: Option<String>,
+}
+
 /// Plan state: Python's global `get_scheme()` object plus the recorded effects.
 pub struct Ctx {
     pub p: Paths,
     scheme: Option<Scheme>,
     /// The thumbnail dynamic colours come from (`wallpaper/thumbnail.jpg`, or the one `wallpaper -f` is about to link)
-    pub thumb: PathBuf,
-    /// Decoded `thumb` pixels and hash when already in memory from a cold cache fill, to avoid re-reading/decoding.
-    pub thumb_rgb: Option<RgbImage>,
-    pub thumb_hash: Option<String>,
+    pub thumb: Thumbnail,
     pub effects: Vec<Effect>,
     /// `theme.lock`, held from [`Ctx::lock`] until the process exits
     lock: Option<File>,
@@ -100,14 +104,14 @@ pub fn as_colours(v: Value) -> Option<Colours> {
 
 /// scheme.json's contents, if they have every field.
 fn scheme_from_json(v: Value) -> Option<Scheme> {
-    let Value::Object(m) = v else { return None };
+    let Value::Object(mut m) = v else { return None };
     let field = |k| m.get(k).and_then(Value::as_str).map(str::to_owned);
     Some(Scheme {
         name: field("name")?,
         flavour: field("flavour")?,
         mode: field("mode")?,
         variant: field("variant")?,
-        colours: m.get("colours").cloned().and_then(as_colours)?,
+        colours: as_colours(m.remove("colours")?)?,
         notify: false,
     })
 }
@@ -242,8 +246,8 @@ fn pick(v: &[String]) -> Result<String, Stop> {
 
 impl Ctx {
     pub fn new(p: Paths) -> Self {
-        let thumb = p.wall_dir().join("thumbnail.jpg");
-        Ctx { p, scheme: None, thumb, thumb_rgb: None, thumb_hash: None, effects: Vec::new(), lock: None }
+        let thumb = Thumbnail { path: p.wall_dir().join("thumbnail.jpg"), rgb: None, hash: None };
+        Ctx { p, scheme: None, thumb, effects: Vec::new(), lock: None }
     }
 
     /// Wait for any other command changing the scheme or wallpaper to finish, so that the state
@@ -325,14 +329,16 @@ impl Ctx {
         self.schemes_dir().join(name).join(flavour).join(mode).with_extension("txt")
     }
 
+    fn current_image_colours(&self) -> Result<Colours, Stop> {
+        let s = self.cur();
+        self.image_colours(&self.thumb, &s.variant, &s.flavour, &s.mode)
+    }
+
     /// `material.get_colours_for_image`: the dynamic scheme for a thumbnail, cached.
-    pub fn image_colours(&self, image: &Path, variant: &str, flavour: &str, mode: &str) -> Result<Colours, Stop> {
-        let same = image == self.thumb;
-        let decoded = same.then_some(self.thumb_rgb.as_ref()).flatten();
-        let hash = same.then_some(self.thumb_hash.as_deref()).flatten();
-        colours::for_image(&self.p.c_cache, image, variant, flavour, mode, decoded, hash).map_err(|e| match e.kind() {
+    pub fn image_colours(&self, thumb: &Thumbnail, variant: &str, flavour: &str, mode: &str) -> Result<Colours, Stop> {
+        colours::for_image(&self.p.c_cache, thumb, variant, flavour, mode).map_err(|e| match e.kind() {
             io::ErrorKind::NotFound => Stop::Missing,
-            _ => fail(format!("cannot generate colours for {}: {e}", image.display())),
+            _ => fail(format!("cannot generate colours for {}: {e}", thumb.path.display())),
         })
     }
 
@@ -350,7 +356,7 @@ impl Ctx {
     fn refresh(&mut self) -> Result<(), Stop> {
         let s = self.cur();
         let colours = if s.name == "dynamic" {
-            match self.image_colours(&self.thumb, &s.variant, &s.flavour, &s.mode) {
+            match self.current_image_colours() {
                 Err(Stop::Missing) => {
                     self.notify("Unable to set dynamic scheme", NO_WALL.into());
                     return Err(fail(NO_WALL));
@@ -560,11 +566,7 @@ pub fn list(ctx: &mut Ctx, flags: [bool; 4]) -> Result<(), Stop> {
     }
 
     ctx.load_scheme()?;
-    let (cur_variant, cur_flavour, cur_mode) = {
-        let cur = ctx.cur();
-        (cur.variant.clone(), cur.flavour.clone(), cur.mode.clone())
-    };
-    let cur_mode_file = format!("{cur_mode}.txt");
+    let cur_mode_file = format!("{}.txt", ctx.cur().mode);
     let mut out = String::with_capacity(80 * 1024);
     out.push('{');
     let mut first_scheme = true;
@@ -578,7 +580,7 @@ pub fn list(ctx: &mut Ctx, flags: [bool; 4]) -> Result<(), Stop> {
         out.push_str(": {");
         if name == "dynamic" {
             // get_colours_for_image() reads the *global* scheme, so every dynamic flavour is the same
-            if let Ok(c) = ctx.image_colours(&ctx.thumb, &cur_variant, &cur_flavour, &cur_mode) {
+            if let Ok(c) = ctx.current_image_colours() {
                 let dyn_json = dumps_map(&c);
                 out.push_str("\"default\": ");
                 out.push_str(&dyn_json);

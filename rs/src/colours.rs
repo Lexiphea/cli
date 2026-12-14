@@ -2,37 +2,25 @@
 //! Material scheme for the image's best colour, plus terminal, Catppuccin-named and KDE colours
 //! harmonised to it.
 
-use crate::scheme::as_colours;
+mod quantize;
+
+use crate::scheme::{Thumbnail, as_colours};
 use crate::util::{Colours, atomic_write, dumps_map, hash_file};
-use image::RgbImage;
 use material_colors::blend::cam16_ucs;
 use material_colors::color::Rgb;
 use material_colors::dynamic_color::{DynamicScheme, Platform, Role, SpecVersion, Variant};
 use material_colors::hct::Hct;
-use material_colors::quantize::{Quantizer, QuantizerCelebi};
 use std::fs;
 use std::io;
 use std::path::Path;
 
-/// The cached scheme for `image`, generating (and caching) it on a miss.
-pub fn for_image(
-    c_cache: &Path,
-    image: &Path,
-    variant: &str,
-    flavour: &str,
-    mode: &str,
-    decoded: Option<&RgbImage>,
-    known_hash: Option<&str>,
-) -> io::Result<Colours> {
-    let hash_owned;
-    let hash = match known_hash {
-        Some(h) => h,
-        None => {
-            hash_owned = hash_file(image)?;
-            &hash_owned
-        }
+/// The cached scheme for a thumbnail, generating it on a miss.
+pub fn for_image(c_cache: &Path, thumb: &Thumbnail, variant: &str, flavour: &str, mode: &str) -> io::Result<Colours> {
+    let schemes = c_cache.join("schemes");
+    let base = match &thumb.hash {
+        Some(hash) => schemes.join(hash),
+        None => schemes.join(hash_file(&thumb.path)?),
     };
-    let base = c_cache.join("schemes").join(hash);
     let cache = base.join(variant).join(flavour).join(mode).with_extension("json");
     if let Some(c) = fs::read_to_string(&cache).ok().and_then(|t| serde_json::from_str(&t).ok()).and_then(as_colours) {
         return Ok(c);
@@ -42,10 +30,10 @@ pub fn for_image(
         Some(argb) => Hct::new(Rgb::from_u32(argb)),
         None => {
             let owned;
-            let pixels = match decoded {
+            let pixels = match &thumb.rgb {
                 Some(p) => p,
                 None => {
-                    owned = image::open(image).map_err(io::Error::other)?.into_rgb8();
+                    owned = image::open(&thumb.path).map_err(io::Error::other)?.into_rgb8();
                     &owned
                 }
             };
@@ -69,7 +57,7 @@ fn round(x: f64) -> f64 {
 fn best_colour(pixels: Vec<Rgb>) -> Hct {
     const TARGET_CHROMA: f64 = 48.0;
     // Python iterates the quantiser's dict, which is sorted by colour; the stable sort keeps that for ties
-    let mut counts: Vec<(Rgb, u32)> = QuantizerCelebi::quantize(&pixels, 128).color_to_count.into_iter().collect();
+    let mut counts = quantize::counts(&pixels);
     counts.sort_by_key(|(rgb, _)| *rgb);
 
     let hcts: Vec<Hct> = counts.iter().map(|(rgb, _)| Hct::new(*rgb)).collect();

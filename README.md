@@ -94,6 +94,44 @@ subcommands:
     wallpaper    manage the wallpaper
 ```
 
+### Wallpaper previews
+
+Pass several paths to `-p` to preview them in one process. This example previews
+all JPEGs with a `.jpg` extension in the wallpaper directory.
+
+```sh
+caelestia wallpaper -p ~/Pictures/Wallpapers/*.jpg
+```
+
+The CLI reads the current scheme once and prints one JSON object per path in order.
+Use `-N` to keep the current mode and variant for every preview. If a path fails, the
+CLI prints the successful results before it and exits with an error. With no paths,
+`-p` still previews the current wallpaper.
+
+### Shell messages
+
+On Wayland, `caelestia shell -s` and commands such as `caelestia shell wallpaper get` can
+talk directly to a running Quickshell 0.3 instance. The CLI checks the display, config,
+executable and function signature first. It uses `qs` when it cannot confirm a unique
+match or needs argument conversion. Starting, stopping and logging still use `qs`.
+
+If a connection drops after a call starts, the CLI reports an error. It never retries a
+sent call, since repeating a toggle could undo it.
+
+### Screen recording
+
+For monitor and region captures, `caelestia record` returns once it launches the
+recorder and saves the start notification ID. A background process watches for
+startup failures for one second and reports them by notification. The first frame
+may still be pending when the command returns. Window and workspace captures
+also wait for the portal picker to read and remove the target request. If the
+request remains, the CLI cleans it up after one second or when the recorder exits.
+
+When stopping a recording, `caelestia record` waits for the recorder to finish writing,
+saves the file and waits for the desktop to accept the notification. You can start a
+new recording while the previous notification is still visible. Watch, Open and Delete
+run in the background, so later action failures cannot change the command's exit status.
+
 ### User templates
 
 Custom user templates can be defined in `~/.config/caelestia/templates/`.

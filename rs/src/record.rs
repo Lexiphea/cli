@@ -2,11 +2,15 @@
 
 use crate::scheme::{Stop, fail};
 use crate::theme::Config;
-use crate::util::{Paths, hypr_json, kill_pid, local_timestamp, new_session, notify, pid_alive, pids_by_name};
+use crate::util::{
+    Paths, atomic_write_open, hypr_json, kill_pid, local_timestamp, new_session, notify, pid_alive, pids_by_name,
+};
 use serde_json::Value;
 use std::env;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread::sleep;
@@ -63,7 +67,6 @@ fn start(p: &Paths, a: &Args, state: &Path) -> Result<(), Stop> {
     let io_fail = |e: io::Error| fail(e.to_string());
     fs::create_dir_all(state).map_err(io_fail)?;
     // hypr/xdph-picker answers the portal's picker with this target instead of showing a popup
-    let request = state.join("portal-target");
     let target = match (&a.window, &a.workspace) {
         (Some(w), _) => Some(format!("window:{w}")),
         (None, Some(w)) => Some(format!("workspace:{w}")),
@@ -116,26 +119,87 @@ fn start(p: &Paths, a: &Args, state: &Path) -> Result<(), Stop> {
 
     let recording = state.join("recording.mp4");
     args.extend(["-o".into(), recording.to_string_lossy().into_owned()]);
-    // Removed on return: the picker has consumed it by then, and a leftover would answer the next
-    // unrelated screen share
-    let _request = match target {
-        Some(target) => {
-            fs::write(&request, target).map_err(io_fail)?;
-            Some(RemoveOnDrop(&request))
+    start_supervised(state, &args, target.as_deref()).map_err(io_fail)
+}
+
+/// The recorder's parent must stay around to inspect its exit status. Let a
+/// short-lived supervisor do that, but report launch errors to the caller.
+fn start_supervised(state: &Path, args: &[String], target: Option<&str>) -> io::Result<()> {
+    let launch = |ready: &mut Option<io::PipeWriter>| launch(state, args, target, ready);
+    let Ok((mut rx, tx)) = io::pipe() else { return launch(&mut None) };
+    // SAFETY: the record command is single-threaded. The supervisor is forked
+    // before spawning the recorder so it can still wait for the recorder.
+    match unsafe { libc::fork() } {
+        -1 => launch(&mut None),
+        0 => {
+            drop(rx);
+            let mut ready = Some(tx);
+            let result = detach().and_then(|()| launch(&mut ready));
+            if let (Err(e), Some(mut tx)) = (result, ready) {
+                let _ = write!(tx, "{e}");
+            }
+            Ok(())
         }
-        None => None,
-    };
-    let mut child = new_session(Command::new(RECORDER).args(&args))
+        _ => {
+            drop(tx);
+            let mut reply = String::new();
+            rx.read_to_string(&mut reply)?;
+            match reply.as_str() {
+                "started" => Ok(()),
+                "" => Err(io::Error::other("recorder supervisor exited before startup")),
+                _ => Err(io::Error::other(reply)),
+            }
+        }
+    }
+}
+
+fn detach() -> io::Result<()> {
+    // Don't keep the invoking shell's pipes open after acknowledging startup.
+    // Preserve diagnostics sent to a terminal or an explicit log file.
+    let null = fs::File::options().read(true).write(true).open("/dev/null")?;
+    // SAFETY: this is the newly forked supervisor, with no other threads.
+    if unsafe { libc::setsid() } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    for fd in 0..=2 {
+        if fd == 0
+            || fs::metadata(format!("/proc/self/fd/{fd}"))
+                .is_ok_and(|m| m.file_type().is_fifo() || m.file_type().is_socket())
+        {
+            // SAFETY: null is open and fd is one of the three standard streams.
+            if unsafe { libc::dup2(null.as_raw_fd(), fd) } < 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn acknowledge(ready: &mut Option<io::PipeWriter>) {
+    if let Some(mut tx) = ready.take() {
+        let _ = tx.write_all(b"started");
+    }
+}
+
+fn launch(state: &Path, args: &[String], target: Option<&str>, ready: &mut Option<io::PipeWriter>) -> io::Result<()> {
+    let request = target.map(|target| PortalRequest::publish(state, target)).transpose()?;
+    let mut child = new_session(Command::new(RECORDER).args(args))
         .spawn()
-        .map_err(|e| fail(format!("cannot run {RECORDER}: {e}")))?;
+        .map_err(|e| io::Error::other(format!("cannot run {RECORDER}: {e}")))?;
 
-    let id = notify(&["-p".into(), "Recording started".into(), "Recording...".into()]).map_err(io_fail)?;
-    fs::write(state.join("notifid.txt"), &id).map_err(io_fail)?;
-
-    // Report a recorder that dies straight away; one still running after a second is fine
+    let id = notify(&["-p".into(), "Recording started".into(), "Recording...".into()])?;
+    fs::write(state.join("notifid.txt"), &id)?;
+    // Keep the one-second startup failure check, sleeping until the child exits
+    // or the deadline passes. Fall back to periodic checks without pidfds.
     let end = Instant::now() + Duration::from_secs(1);
+    let child_fd = pidfd(child.id() as i32);
     while Instant::now() < end {
-        match child.try_wait().map_err(io_fail)? {
+        // xdph-picker unlinks the request as soon as it has read the target.
+        // Keep watching the recorder after the caller is free to return.
+        if ready.is_some() && !request.as_ref().is_some_and(PortalRequest::pending) {
+            acknowledge(ready);
+        }
+        match child.try_wait()? {
             Some(s) if !s.success() => {
                 close_notification(&id);
                 let code = s.code().map_or_else(|| s.to_string(), |c| c.to_string());
@@ -143,22 +207,69 @@ fn start(p: &Paths, a: &Args, state: &Path) -> Result<(), Stop> {
                     "An error occurred attempting to start recorder. Command `{RECORDER} {}` failed with exit code {code}",
                     args.join(" ")
                 );
-                notify(&["Recording failed".into(), msg]).map_err(io_fail)?;
+                notify(&["Recording failed".into(), msg])?;
                 break;
             }
             Some(_) => break,
-            None => sleep(Duration::from_millis(20)),
+            None => {
+                let mut remaining = end.saturating_duration_since(Instant::now());
+                if ready.is_some() {
+                    remaining = remaining.min(Duration::from_millis(5));
+                }
+                if !child_fd.as_ref().is_some_and(|fd| wait_pidfd(fd, remaining.as_millis() as i32 + 1)) {
+                    sleep(remaining.min(Duration::from_millis(20)));
+                }
+            }
         }
     }
+    // For a slow picker or early recorder exit, clean up before returning.
+    drop(request);
+    acknowledge(ready);
     Ok(())
 }
 
-struct RemoveOnDrop<'a>(&'a Path);
+struct PortalRequest {
+    path: PathBuf,
+    file: fs::File,
+}
 
-impl Drop for RemoveOnDrop<'_> {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(self.0);
+impl PortalRequest {
+    fn publish(state: &Path, target: &str) -> io::Result<Self> {
+        let path = state.join("portal-target");
+        let file = atomic_write_open(&path, target)?;
+        Ok(Self { path, file })
     }
+
+    fn pending(&self) -> bool {
+        // A new recording can publish another target before our supervisor
+        // exits. Track the original inode, not the existence of the path.
+        let Ok(original) = self.file.metadata() else { return false };
+        original.nlink() != 0
+            && fs::symlink_metadata(&self.path).is_ok_and(|m| (m.dev(), m.ino()) == (original.dev(), original.ino()))
+    }
+}
+
+impl Drop for PortalRequest {
+    fn drop(&mut self) {
+        if self.pending() {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+#[test]
+fn old_supervisor_leaves_new_portal_request_alone() {
+    let dir = PathBuf::from(format!("target/test-portal-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let first = PortalRequest::publish(&dir, "window:0x2a").unwrap();
+    assert!(first.pending());
+    fs::remove_file(&first.path).unwrap();
+    let next = PortalRequest::publish(&dir, "workspace:demo").unwrap();
+    assert!(!first.pending());
+    drop(first);
+    assert_eq!(fs::read_to_string(&next.path).unwrap(), "workspace:demo");
+    drop(next);
+    fs::remove_dir(dir).unwrap();
 }
 
 fn close_notification(id: &str) {
@@ -193,20 +304,37 @@ fn file_uri(p: &Path) -> String {
     s
 }
 
+fn pidfd(pid: i32) -> Option<OwnedFd> {
+    // SAFETY: pidfd_open takes a PID and flags, and returns a new owned descriptor on success.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0u32) };
+    (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd as i32) })
+}
+
+/// True when poll completed (including a timeout), false to use the portable fallback.
+fn wait_pidfd(fd: &OwnedFd, timeout_ms: i32) -> bool {
+    let mut event = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    // SAFETY: event is a writable one-element array. fd stays open during the call.
+    let result = unsafe { libc::poll(&mut event, 1, timeout_ms) };
+    result == 0 || (result > 0 && event.revents & (libc::POLLIN | libc::POLLHUP) != 0)
+}
+
 fn stop(p: &Paths, a: &Args, state: &Path, pids: &[i32]) -> io::Result<()> {
-    const SIGTERM: i32 = 15;
+    let handles: Vec<_> = pids.iter().copied().map(pidfd).collect();
     for &pid in pids {
-        kill_pid(pid, SIGTERM);
+        kill_pid(pid, libc::SIGTERM);
     }
-    // Wait for the recorder to finish writing, or the file is corrupt
-    while pids.iter().any(|&pid| pid_alive(pid)) {
-        sleep(Duration::from_millis(15));
+    // Wait for every recorder to finish writing before moving the file.
+    for (&pid, fd) in pids.iter().zip(handles) {
+        if !fd.is_some_and(|fd| wait_pidfd(&fd, -1)) {
+            while pid_alive(pid) {
+                sleep(Duration::from_millis(15));
+            }
+        }
     }
 
-    let stamp = local_timestamp()?;
     let dir = recordings_dir(p);
-    let path = dir.join(format!("recording_{stamp}.mp4"));
     fs::create_dir_all(&dir)?;
+    let path = recording_path(&dir, &local_timestamp()?)?;
     let recording = state.join("recording.mp4");
     if let Err(e) = fs::rename(&recording, &path) {
         if e.kind() != io::ErrorKind::CrossesDevices {
@@ -227,16 +355,70 @@ fn stop(p: &Paths, a: &Args, state: &Path, pids: &[i32]) -> io::Result<()> {
         c.wait()?;
     }
 
-    let action = notify(&[
-        "--action=watch=Watch".into(),
-        "--action=open=Open".into(),
-        "--action=delete=Delete".into(),
-        "Recording stopped".into(),
-        format!("Recording saved in {}", path.display()),
-    ])?;
+    saved_notification(&path)
+}
+
+// Short recordings can now finish in the same second.
+fn recording_path(dir: &Path, stamp: &str) -> io::Result<PathBuf> {
+    let mut path = dir.join(format!("recording_{stamp}.mp4"));
+    let mut index = 1;
+    while path.try_exists()? {
+        path = dir.join(format!("recording_{stamp}_{index}.mp4"));
+        index += 1;
+    }
+    Ok(path)
+}
+
+#[test]
+fn successive_stops_keep_previous_files() {
+    let dir = PathBuf::from(format!("target/test-recording-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    for name in ["recording_time.mp4", "recording_time_1.mp4", "recording_time_2.mp4"] {
+        let path = recording_path(&dir, "time").unwrap();
+        assert_eq!(path, dir.join(name));
+        fs::File::create_new(path).unwrap();
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Wait for notification delivery, then let the caller start another recording
+/// while the user decides what to do with this one.
+fn saved_notification(path: &Path) -> io::Result<()> {
+    let identity = || fs::symlink_metadata(path).map(|m| (m.dev(), m.ino(), m.ctime(), m.ctime_nsec()));
+    let saved = identity()?;
+    let mut notification = new_session(
+        Command::new("notify-send")
+            .args(["-a", "caelestia-cli", "-p", "--action=watch=Watch", "--action=open=Open", "--action=delete=Delete"])
+            .arg("Recording stopped")
+            .arg(format!("Recording saved in {}", path.display()))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null()),
+    )
+    .spawn()?;
+    // With -p and --action, notify-send prints the notification ID first and
+    // the selected action later. Keep the same reader in case both arrive together.
+    let mut lines = BufReader::new(notification.stdout.take().expect("piped")).lines();
+    let id = lines.next().transpose()?;
+    if id.and_then(|s| s.parse::<u32>().ok()).is_none() {
+        return Err(io::Error::other(format!("notify-send returned no notification ID ({})", notification.wait()?)));
+    }
+    // SAFETY: the record command is single-threaded. Keep the working directory
+    // for relative recording paths and disconnect standard streams from the caller.
+    // The child inherits the action pipe. If fork fails, handle it in the foreground.
+    let foreground = unsafe { libc::daemon(1, 0) } != 0;
+    let action = lines.next().transpose()?;
+    if foreground {
+        notification.wait()?;
+    }
+    let Some(action) = action else { return Ok(()) };
+    // A delayed action must not target a replacement at the same timestamped path.
+    if identity().ok() != Some(saved) {
+        return Ok(());
+    }
     let open = |target: &Path| new_session(Command::new("xdg-open").arg(target)).spawn().map(drop);
     match action.as_str() {
-        "watch" => open(&path)?,
+        "watch" => open(path)?,
         "open" => {
             let shown = Command::new("dbus-send")
                 .args([
@@ -245,15 +427,15 @@ fn stop(p: &Paths, a: &Args, state: &Path, pids: &[i32]) -> io::Result<()> {
                     "--type=method_call",
                     "/org/freedesktop/FileManager1",
                     "org.freedesktop.FileManager1.ShowItems",
-                    &format!("array:string:file://{}", path.display()),
+                    &format!("array:string:{}", file_uri(&fs::canonicalize(path)?)),
                     "string:",
                 ])
                 .status()?;
             if !shown.success() {
-                open(&dir)?;
+                open(path.parent().unwrap_or(Path::new(".")))?;
             }
         }
-        "delete" => fs::remove_file(&path)?,
+        "delete" => fs::remove_file(path)?,
         _ => {}
     }
     Ok(())

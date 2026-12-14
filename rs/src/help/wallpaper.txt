@@ -1,9 +1,11 @@
-usage: caelestia wallpaper [-h] [-p [PATH]] [-r [DIR]] [-f FILE] [-n]
+usage: caelestia wallpaper [-h] [-p [PATH ...]] [-r [DIR]] [-f FILE] [-n]
                            [-t THRESHOLD] [-N]
 
 options:
   -h, --help            show this help message and exit
-  -p, --print [PATH]    print the scheme for a wallpaper
+  -p, --print [PATH ...]
+                        print one JSON scheme per path in order
+                        (default: current wallpaper)
   -r, --random [DIR]    switch to a random wallpaper
   -f, --file FILE       the path to the wallpaper to switch to
   -n, --no-filter       do not filter by size

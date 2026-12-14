@@ -285,6 +285,11 @@ pub fn rand_below(n: usize) -> usize {
 
 /// `paths.atomic_write`: a 0600 temporary file in the same dir, renamed over `path`.
 pub fn atomic_write(path: &Path, content: impl AsRef<[u8]>) -> io::Result<()> {
+    atomic_write_open(path, content).map(drop)
+}
+
+/// Keep a handle to the published file even if another process immediately replaces it.
+pub fn atomic_write_open(path: &Path, content: impl AsRef<[u8]>) -> io::Result<File> {
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     let dir = match path.parent() {
         Some(d) if !d.as_os_str().is_empty() => d,
@@ -309,7 +314,7 @@ pub fn atomic_write(path: &Path, content: impl AsRef<[u8]>) -> io::Result<()> {
     if r.is_err() {
         let _ = fs::remove_file(&tmp);
     }
-    r
+    r.map(|()| f)
 }
 
 /// `paths.compute_hash`: sha256 hex of a file's contents.
@@ -342,9 +347,9 @@ fn hex(bytes: &[u8]) -> String {
     unsafe { String::from_utf8_unchecked(out) }
 }
 
-/// `hash_file`, remembered in `memo` (one small file per path) until the file's inode, size, mtime or
-/// ctime changes, so big wallpapers and videos are not read again on every run.
-pub fn hash_file_cached(memo: &Path, p: &Path) -> io::Result<String> {
+/// Remember the digest until the file's inode, size, mtime or ctime changes. The caller
+/// can reject an uncached file before hashing it, without slowing down cache hits.
+pub fn hash_file_cached(memo: &Path, p: &Path, compute: impl FnOnce() -> io::Result<String>) -> io::Result<String> {
     use std::os::unix::fs::MetadataExt;
     let m = fs::metadata(p)?;
     let stamp = format!(
@@ -357,25 +362,43 @@ pub fn hash_file_cached(memo: &Path, p: &Path) -> io::Result<String> {
         m.ctime(),
         m.ctime_nsec()
     );
-    let key = memo.join(hex(&Sha256::digest(std::path::absolute(p)?.as_os_str().as_encoded_bytes())));
-    if let Ok(s) = fs::read_to_string(&key)
-        && let Some((st, h)) = s.rsplit_once(' ')
-        && st == stamp
-        && h.len() == 64
+    let key_for = |path: &Path| memo.join(hex(&Sha256::digest(path.as_os_str().as_encoded_bytes())));
+    let lookup = |key: &Path| {
+        let s = fs::read_to_string(key).ok()?;
+        let (st, h) = s.rsplit_once(' ')?;
+        (st == stamp && h.len() == 64).then(|| h.to_owned())
+    };
+    let absolute = std::path::absolute(p)?;
+    let mut key = key_for(&absolute);
+    if let Some(hash) = lookup(&key) {
+        return Ok(hash);
+    }
+    // Setting a wallpaper resolves symlinks. Share that key on a preview or
+    // filter miss without making ordinary cache hits resolve every component.
+    if let Ok(resolved) = fs::canonicalize(p)
+        && resolved != absolute
     {
-        return Ok(h.to_owned());
+        key = key_for(&resolved);
+        if let Some(hash) = lookup(&key) {
+            return Ok(hash);
+        }
     }
     // Stamped before reading, so a file changed mid-hash is hashed again next time
-    let h = hash_file(p)?;
+    let h = compute()?;
     let _ = atomic_write(&key, format!("{stamp} {h}"));
     Ok(h)
 }
 
 /// `shutil.which(cmd) is not None`.
 pub fn which(cmd: &str) -> bool {
+    executable(cmd).is_some()
+}
+
+pub fn executable(cmd: &str) -> Option<PathBuf> {
     let path = env::var_os("PATH").unwrap_or_else(|| "/bin:/usr/bin".into());
     env::split_paths(&path)
-        .any(|d| fs::metadata(d.join(cmd)).is_ok_and(|m| !m.is_dir() && m.permissions().mode() & 0o111 != 0))
+        .map(|d| d.join(cmd))
+        .find(|p| fs::metadata(p).is_ok_and(|m| !m.is_dir() && m.permissions().mode() & 0o111 != 0))
 }
 
 /// `notify-send -a caelestia-cli ...`, waiting for it and failing on error. Returns its trimmed stdout
