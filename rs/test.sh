@@ -123,8 +123,52 @@ run --version
 check "--version" eval 'exit_is 0 && stdout_has "^caelestia-cli 1"'
 
 # A private PID namespace keeps the recorder lookup away from real processes.
+record_start() {
+    sandbox_run timeout -k 1 5 unshare --pid --fork --kill-child --mount-proc bash -eu -s -- "$RS_BIN" <<'TEST'
+mkdir "$TMPDIR/start"
+export PATH="$TMPDIR/start:$PATH"
+cd "$TMPDIR/start"
+mkfifo release failure
+cat > gpu-screen-recorder <<'SH'
+#!/bin/sh
+read -r _ < release
+exit 23
+SH
+cat > notify-send <<'SH'
+#!/bin/sh
+case "$*" in
+    *"Recording failed"*) echo "$*" > failure ;;
+    *) echo 42 ;;
+esac
+SH
+ln -s /usr/bin/true gdbus
+chmod +x gpu-screen-recorder notify-send
+# The child must not keep the command substitution open. Signal a failure
+# only after the CLI has returned and saved the start notification ID.
+output=$(PATH="$TMPDIR/start" "$1" record -r 320x240+0+0 2>&1)
+[[ -z $output && $(cat "$XDG_STATE_HOME/caelestia/record/notifid.txt") == 42 ]]
+echo go > release
+read -r message < failure
+[[ $message == *"exit code 23"* ]]
+# The portal picker must still be able to read a request after the initial launch.
+cat > gpu-screen-recorder <<'SH'
+#!/bin/sh
+/usr/bin/sleep .05
+/usr/bin/cat "$XDG_STATE_HOME/caelestia/record/portal-target" > picked
+SH
+PATH="$TMPDIR/start" "$1" record -W test-workspace
+[[ $(cat picked) == workspace:test-workspace && ! -e $XDG_STATE_HOME/caelestia/record/portal-target ]]
+# Failure to exec the recorder still needs to propagate to the caller.
+rm gpu-screen-recorder
+if PATH="$TMPDIR/start" "$1" record -r 320x240+0+0 2>err; then exit 1; fi
+grep -q 'cannot run gpu-screen-recorder' err
+TEST
+}
+check "record reports launch errors and watches early failures after returning" record_start
+
 # Block the notification action on a FIFO until the foreground command has exited.
 record_stop() {
+    reset_sandbox
     sandbox_run timeout -k 1 5 unshare --pid --fork --kill-child --mount-proc bash -eu -s -- "$RS_BIN" <<'TEST'
 export PATH="$TMPDIR:$PATH"
 export CAELESTIA_RECORDINGS_DIR="$TMPDIR/saved videos"

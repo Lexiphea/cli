@@ -6,9 +6,9 @@ use crate::util::{Paths, hypr_json, kill_pid, local_timestamp, new_session, noti
 use serde_json::Value;
 use std::env;
 use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread::sleep;
@@ -118,28 +118,85 @@ fn start(p: &Paths, a: &Args, state: &Path) -> Result<(), Stop> {
 
     let recording = state.join("recording.mp4");
     args.extend(["-o".into(), recording.to_string_lossy().into_owned()]);
-    // Removed on return: the picker has consumed it by then, and a leftover would answer the next
-    // unrelated screen share
-    let _request = match target {
-        Some(target) => {
-            fs::write(&request, target).map_err(io_fail)?;
-            Some(RemoveOnDrop(&request))
-        }
-        None => None,
-    };
-    let mut child = new_session(Command::new(RECORDER).args(&args))
-        .spawn()
-        .map_err(|e| fail(format!("cannot run {RECORDER}: {e}")))?;
+    if let Some(target) = target {
+        // Keep ownership of the portal request until the picker has had time to consume it.
+        fs::write(&request, target).map_err(io_fail)?;
+        let _request = RemoveOnDrop(&request);
+        launch(state, &args, &mut None).map_err(io_fail)
+    } else {
+        start_supervised(state, &args).map_err(io_fail)
+    }
+}
 
-    let id = notify(&["-p".into(), "Recording started".into(), "Recording...".into()]).map_err(io_fail)?;
-    fs::write(state.join("notifid.txt"), &id).map_err(io_fail)?;
+/// The recorder's parent must stay around to inspect its exit status. Let a
+/// short-lived supervisor do that, but report launch errors to the caller.
+fn start_supervised(state: &Path, args: &[String]) -> io::Result<()> {
+    let Ok((mut rx, tx)) = io::pipe() else { return launch(state, args, &mut None) };
+    // SAFETY: the record command is single-threaded. The supervisor is forked
+    // before spawning the recorder so it can still wait for the recorder.
+    match unsafe { libc::fork() } {
+        -1 => launch(state, args, &mut None),
+        0 => {
+            drop(rx);
+            let mut ready = Some(tx);
+            let result = detach().and_then(|()| launch(state, args, &mut ready));
+            if let (Err(e), Some(mut tx)) = (result, ready) {
+                let _ = write!(tx, "{e}");
+            }
+            Ok(())
+        }
+        _ => {
+            drop(tx);
+            let mut reply = String::new();
+            rx.read_to_string(&mut reply)?;
+            match reply.as_str() {
+                "started" => Ok(()),
+                "" => Err(io::Error::other("recorder supervisor exited before startup")),
+                _ => Err(io::Error::other(reply)),
+            }
+        }
+    }
+}
+
+fn detach() -> io::Result<()> {
+    // Don't keep the invoking shell's pipes open after acknowledging startup.
+    // Preserve diagnostics sent to a terminal or an explicit log file.
+    let null = fs::File::options().read(true).write(true).open("/dev/null")?;
+    // SAFETY: this is the newly forked supervisor, with no other threads.
+    if unsafe { libc::setsid() } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    for fd in 0..=2 {
+        if fd == 0
+            || fs::metadata(format!("/proc/self/fd/{fd}"))
+                .is_ok_and(|m| m.file_type().is_fifo() || m.file_type().is_socket())
+        {
+            // SAFETY: null is open and fd is one of the three standard streams.
+            if unsafe { libc::dup2(null.as_raw_fd(), fd) } < 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn launch(state: &Path, args: &[String], ready: &mut Option<io::PipeWriter>) -> io::Result<()> {
+    let mut child = new_session(Command::new(RECORDER).args(args))
+        .spawn()
+        .map_err(|e| io::Error::other(format!("cannot run {RECORDER}: {e}")))?;
+
+    let id = notify(&["-p".into(), "Recording started".into(), "Recording...".into()])?;
+    fs::write(state.join("notifid.txt"), &id)?;
+    if let Some(mut tx) = ready.take() {
+        let _ = tx.write_all(b"started");
+    }
 
     // Keep the one-second startup failure check, sleeping until the child exits
     // or the deadline passes. Fall back to periodic checks without pidfds.
     let end = Instant::now() + Duration::from_secs(1);
     let child_fd = pidfd(child.id() as i32);
     while Instant::now() < end {
-        match child.try_wait().map_err(io_fail)? {
+        match child.try_wait()? {
             Some(s) if !s.success() => {
                 close_notification(&id);
                 let code = s.code().map_or_else(|| s.to_string(), |c| c.to_string());
@@ -147,7 +204,7 @@ fn start(p: &Paths, a: &Args, state: &Path) -> Result<(), Stop> {
                     "An error occurred attempting to start recorder. Command `{RECORDER} {}` failed with exit code {code}",
                     args.join(" ")
                 );
-                notify(&["Recording failed".into(), msg]).map_err(io_fail)?;
+                notify(&["Recording failed".into(), msg])?;
                 break;
             }
             Some(_) => break,
@@ -230,10 +287,9 @@ fn stop(p: &Paths, a: &Args, state: &Path, pids: &[i32]) -> io::Result<()> {
         }
     }
 
-    let stamp = local_timestamp()?;
     let dir = recordings_dir(p);
-    let path = dir.join(format!("recording_{stamp}.mp4"));
     fs::create_dir_all(&dir)?;
+    let path = recording_path(&dir, &local_timestamp()?)?;
     let recording = state.join("recording.mp4");
     if let Err(e) = fs::rename(&recording, &path) {
         if e.kind() != io::ErrorKind::CrossesDevices {
@@ -255,6 +311,29 @@ fn stop(p: &Paths, a: &Args, state: &Path, pids: &[i32]) -> io::Result<()> {
     }
 
     saved_notification(&path)
+}
+
+// Short recordings can now finish in the same second.
+fn recording_path(dir: &Path, stamp: &str) -> io::Result<PathBuf> {
+    let mut path = dir.join(format!("recording_{stamp}.mp4"));
+    let mut index = 1;
+    while path.try_exists()? {
+        path = dir.join(format!("recording_{stamp}_{index}.mp4"));
+        index += 1;
+    }
+    Ok(path)
+}
+
+#[test]
+fn successive_stops_keep_previous_files() {
+    let dir = PathBuf::from(format!("target/test-recording-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    for name in ["recording_time.mp4", "recording_time_1.mp4", "recording_time_2.mp4"] {
+        let path = recording_path(&dir, "time").unwrap();
+        assert_eq!(path, dir.join(name));
+        fs::File::create_new(path).unwrap();
+    }
+    fs::remove_dir_all(dir).unwrap();
 }
 
 /// Wait for notification delivery, then let the caller start another recording
