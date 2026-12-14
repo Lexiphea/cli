@@ -2,6 +2,8 @@
 //! Material scheme for the image's best colour, plus terminal, Catppuccin-named and KDE colours
 //! harmonised to it.
 
+mod quantize;
+
 use crate::scheme::as_colours;
 use crate::util::{Colours, atomic_write, dumps_map, hash_file};
 use image::RgbImage;
@@ -9,7 +11,6 @@ use material_colors::blend::cam16_ucs;
 use material_colors::color::Rgb;
 use material_colors::dynamic_color::{DynamicScheme, Platform, Role, SpecVersion, Variant};
 use material_colors::hct::Hct;
-use material_colors::quantize::{Quantizer, QuantizerCelebi};
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -69,7 +70,7 @@ fn round(x: f64) -> f64 {
 fn best_colour(pixels: Vec<Rgb>) -> Hct {
     const TARGET_CHROMA: f64 = 48.0;
     // Python iterates the quantiser's dict, which is sorted by colour; the stable sort keeps that for ties
-    let mut counts: Vec<(Rgb, u32)> = QuantizerCelebi::quantize(&pixels, 128).color_to_count.into_iter().collect();
+    let mut counts = quantize::counts(&pixels);
     counts.sort_by_key(|(rgb, _)| *rgb);
 
     let hcts: Vec<Hct> = counts.iter().map(|(rgb, _)| Hct::new(*rgb)).collect();
