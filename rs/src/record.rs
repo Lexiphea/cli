@@ -2,7 +2,9 @@
 
 use crate::scheme::{Stop, fail};
 use crate::theme::Config;
-use crate::util::{Paths, hypr_json, kill_pid, local_timestamp, new_session, notify, pid_alive, pids_by_name};
+use crate::util::{
+    Paths, atomic_write_open, hypr_json, kill_pid, local_timestamp, new_session, notify, pid_alive, pids_by_name,
+};
 use serde_json::Value;
 use std::env;
 use std::fs;
@@ -65,7 +67,6 @@ fn start(p: &Paths, a: &Args, state: &Path) -> Result<(), Stop> {
     let io_fail = |e: io::Error| fail(e.to_string());
     fs::create_dir_all(state).map_err(io_fail)?;
     // hypr/xdph-picker answers the portal's picker with this target instead of showing a popup
-    let request = state.join("portal-target");
     let target = match (&a.window, &a.workspace) {
         (Some(w), _) => Some(format!("window:{w}")),
         (None, Some(w)) => Some(format!("workspace:{w}")),
@@ -118,28 +119,22 @@ fn start(p: &Paths, a: &Args, state: &Path) -> Result<(), Stop> {
 
     let recording = state.join("recording.mp4");
     args.extend(["-o".into(), recording.to_string_lossy().into_owned()]);
-    if let Some(target) = target {
-        // Keep ownership of the portal request until the picker has had time to consume it.
-        fs::write(&request, target).map_err(io_fail)?;
-        let _request = RemoveOnDrop(&request);
-        launch(state, &args, &mut None).map_err(io_fail)
-    } else {
-        start_supervised(state, &args).map_err(io_fail)
-    }
+    start_supervised(state, &args, target.as_deref()).map_err(io_fail)
 }
 
 /// The recorder's parent must stay around to inspect its exit status. Let a
 /// short-lived supervisor do that, but report launch errors to the caller.
-fn start_supervised(state: &Path, args: &[String]) -> io::Result<()> {
-    let Ok((mut rx, tx)) = io::pipe() else { return launch(state, args, &mut None) };
+fn start_supervised(state: &Path, args: &[String], target: Option<&str>) -> io::Result<()> {
+    let launch = |ready: &mut Option<io::PipeWriter>| launch(state, args, target, ready);
+    let Ok((mut rx, tx)) = io::pipe() else { return launch(&mut None) };
     // SAFETY: the record command is single-threaded. The supervisor is forked
     // before spawning the recorder so it can still wait for the recorder.
     match unsafe { libc::fork() } {
-        -1 => launch(state, args, &mut None),
+        -1 => launch(&mut None),
         0 => {
             drop(rx);
             let mut ready = Some(tx);
-            let result = detach().and_then(|()| launch(state, args, &mut ready));
+            let result = detach().and_then(|()| launch(&mut ready));
             if let (Err(e), Some(mut tx)) = (result, ready) {
                 let _ = write!(tx, "{e}");
             }
@@ -180,22 +175,30 @@ fn detach() -> io::Result<()> {
     Ok(())
 }
 
-fn launch(state: &Path, args: &[String], ready: &mut Option<io::PipeWriter>) -> io::Result<()> {
+fn acknowledge(ready: &mut Option<io::PipeWriter>) {
+    if let Some(mut tx) = ready.take() {
+        let _ = tx.write_all(b"started");
+    }
+}
+
+fn launch(state: &Path, args: &[String], target: Option<&str>, ready: &mut Option<io::PipeWriter>) -> io::Result<()> {
+    let request = target.map(|target| PortalRequest::publish(state, target)).transpose()?;
     let mut child = new_session(Command::new(RECORDER).args(args))
         .spawn()
         .map_err(|e| io::Error::other(format!("cannot run {RECORDER}: {e}")))?;
 
     let id = notify(&["-p".into(), "Recording started".into(), "Recording...".into()])?;
     fs::write(state.join("notifid.txt"), &id)?;
-    if let Some(mut tx) = ready.take() {
-        let _ = tx.write_all(b"started");
-    }
-
     // Keep the one-second startup failure check, sleeping until the child exits
     // or the deadline passes. Fall back to periodic checks without pidfds.
     let end = Instant::now() + Duration::from_secs(1);
     let child_fd = pidfd(child.id() as i32);
     while Instant::now() < end {
+        // xdph-picker unlinks the request as soon as it has read the target.
+        // Keep watching the recorder after the caller is free to return.
+        if ready.is_some() && !request.as_ref().is_some_and(PortalRequest::pending) {
+            acknowledge(ready);
+        }
         match child.try_wait()? {
             Some(s) if !s.success() => {
                 close_notification(&id);
@@ -209,22 +212,64 @@ fn launch(state: &Path, args: &[String], ready: &mut Option<io::PipeWriter>) -> 
             }
             Some(_) => break,
             None => {
-                let remaining = end.saturating_duration_since(Instant::now());
+                let mut remaining = end.saturating_duration_since(Instant::now());
+                if ready.is_some() {
+                    remaining = remaining.min(Duration::from_millis(5));
+                }
                 if !child_fd.as_ref().is_some_and(|fd| wait_pidfd(fd, remaining.as_millis() as i32 + 1)) {
-                    sleep(Duration::from_millis(20));
+                    sleep(remaining.min(Duration::from_millis(20)));
                 }
             }
         }
     }
+    // For a slow picker or early recorder exit, clean up before returning.
+    drop(request);
+    acknowledge(ready);
     Ok(())
 }
 
-struct RemoveOnDrop<'a>(&'a Path);
+struct PortalRequest {
+    path: PathBuf,
+    file: fs::File,
+}
 
-impl Drop for RemoveOnDrop<'_> {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(self.0);
+impl PortalRequest {
+    fn publish(state: &Path, target: &str) -> io::Result<Self> {
+        let path = state.join("portal-target");
+        let file = atomic_write_open(&path, target)?;
+        Ok(Self { path, file })
     }
+
+    fn pending(&self) -> bool {
+        // A new recording can publish another target before our supervisor
+        // exits. Track the original inode, not the existence of the path.
+        let Ok(original) = self.file.metadata() else { return false };
+        original.nlink() != 0
+            && fs::symlink_metadata(&self.path).is_ok_and(|m| (m.dev(), m.ino()) == (original.dev(), original.ino()))
+    }
+}
+
+impl Drop for PortalRequest {
+    fn drop(&mut self) {
+        if self.pending() {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+#[test]
+fn old_supervisor_leaves_new_portal_request_alone() {
+    let dir = PathBuf::from(format!("target/test-portal-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let first = PortalRequest::publish(&dir, "window:0x2a").unwrap();
+    assert!(first.pending());
+    fs::remove_file(&first.path).unwrap();
+    let next = PortalRequest::publish(&dir, "workspace:demo").unwrap();
+    assert!(!first.pending());
+    drop(first);
+    assert_eq!(fs::read_to_string(&next.path).unwrap(), "workspace:demo");
+    drop(next);
+    fs::remove_dir(dir).unwrap();
 }
 
 fn close_notification(id: &str) {

@@ -285,6 +285,11 @@ pub fn rand_below(n: usize) -> usize {
 
 /// `paths.atomic_write`: a 0600 temporary file in the same dir, renamed over `path`.
 pub fn atomic_write(path: &Path, content: impl AsRef<[u8]>) -> io::Result<()> {
+    atomic_write_open(path, content).map(drop)
+}
+
+/// Keep a handle to the published file even if another process immediately replaces it.
+pub fn atomic_write_open(path: &Path, content: impl AsRef<[u8]>) -> io::Result<File> {
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     let dir = match path.parent() {
         Some(d) if !d.as_os_str().is_empty() => d,
@@ -309,7 +314,7 @@ pub fn atomic_write(path: &Path, content: impl AsRef<[u8]>) -> io::Result<()> {
     if r.is_err() {
         let _ = fs::remove_file(&tmp);
     }
-    r
+    r.map(|()| f)
 }
 
 /// `paths.compute_hash`: sha256 hex of a file's contents.

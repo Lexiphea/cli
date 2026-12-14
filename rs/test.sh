@@ -225,10 +225,29 @@ cat > gpu-screen-recorder <<'SH'
 SH
 PATH="$TMPDIR/start" "$1" record -W test-workspace
 [[ $(cat picked) == workspace:test-workspace && ! -e $XDG_STATE_HOME/caelestia/record/portal-target ]]
+# The desktop picker removes the request after reading it. The CLI should
+# return at that point, while the supervisor can still report a failure.
+cat > gpu-screen-recorder <<'SH'
+#!/bin/sh
+request="$XDG_STATE_HOME/caelestia/record/portal-target"
+/usr/bin/sleep .05
+/usr/bin/cat "$request" > picked
+/usr/bin/rm "$request"
+read -r _ < release
+exit 24
+SH
+output=$(PATH="$TMPDIR/start" /usr/bin/timeout .75 "$1" record -w 0x2a 2>&1)
+[[ -z $output && $(cat picked) == window:0x2a && ! -e $XDG_STATE_HOME/caelestia/record/portal-target ]]
+echo go > release
+read -r message < failure
+[[ $message == *"exit code 24"* ]]
 # Failure to exec the recorder still needs to propagate to the caller.
 rm gpu-screen-recorder
 if PATH="$TMPDIR/start" "$1" record -r 320x240+0+0 2>err; then exit 1; fi
 grep -q 'cannot run gpu-screen-recorder' err
+if PATH="$TMPDIR/start" "$1" record -W test-workspace 2>err; then exit 1; fi
+grep -q 'cannot run gpu-screen-recorder' err
+[[ ! -e $XDG_STATE_HOME/caelestia/record/portal-target ]]
 TEST
 }
 check "record reports launch errors and watches early failures after returning" record_start

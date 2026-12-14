@@ -123,8 +123,9 @@ sent call, since repeating a toggle could undo it.
 For monitor and region captures, `caelestia record` returns once it launches the
 recorder and saves the start notification ID. A background process watches for
 startup failures for one second and reports them by notification. The first frame
-may still be pending when the command returns. Window and workspace captures keep
-the one-second wait so the portal picker can consume the target.
+may still be pending when the command returns. Window and workspace captures
+also wait for the portal picker to read and remove the target request. If the
+request remains, the CLI cleans it up after one second or when the recorder exits.
 
 When stopping a recording, `caelestia record` waits for the recorder to finish writing,
 saves the file and waits for the desktop to accept the notification. You can start a
