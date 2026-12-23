@@ -1,0 +1,941 @@
+/// Thumbnails straight from a PNG's rows. The `image` package unpacks the whole picture into RGBA first,
+/// 33 MB for a 4K one, while a thumbnail needs only a few of the pixels. This keeps deflate's window and
+/// a group of rows.
+///
+/// It takes 8-bit pictures that aren't interlaced. For anything else, or anything wrong, it answers
+/// `.None`, and the package then decodes the file or says what is wrong with it.
+namespace caelestia
+
+/// Rows undone at a time, as many as the widest wave
+const GROUP: u64 = 8
+/// How far back deflate can refer
+const HISTORY: u64 = 32768
+/// The output starts here, and after a slide the history ends here
+const FRONT: u64 = 131072
+/// Output between slides
+const WINDOW: u64 = 65536
+/// Room that a step may write past the end
+const SLACK: u64 = 1056
+/// Compressed bytes held at once when they come in many chunks
+const STAGE: u64 = 65536
+
+fn big32(b: [u8], at: u64) -> u32 { std.bytes.load_u32_le(b, at).swap_bytes() }
+
+/// Move `len` bytes at `from` to the start.
+@overflow(wrap)
+fn move_down(mut b: [u8], from: u64, len: u64) {
+    let i: u64 = 0
+    while i + 32 <= len {
+        std.simd.u8x32.store(std.simd.u8x32.load(b, from + i), mut b, i)
+        i += 32
+    }
+    while i < len {
+        b[i] = b[from + i]
+        i += 1
+    }
+}
+
+// ---- Rows ----
+
+/// Undoes the row filters and keeps the pixels that the thumbnail samples.
+struct Rows {
+    /// Bytes per pixel, and per row with its filter byte
+    bpp: u64
+    stride: u64
+    height: u64
+    /// The last row of the previous group, then the group
+    raw: Vec<u8>
+    filled: u64
+    /// The group's first row
+    y: u64
+    xs: Vec<u64>
+    ys: Vec<u64>
+    /// How many of `ys` are done
+    sampled: u64
+    /// RGB of each palette entry
+    palette: Vec<u8>
+    out: Vec<u8>
+    adler: u32
+}
+
+/// Take more of the unpacked stream.
+fn Rows.feed(mut r: Rows, bytes: [u8]) -> bool {
+    r.adler = std.compress.deflate.adler32_from(r.adler, bytes)
+    let at: u64 = 0
+    while at < bytes.len() {
+        let group = std.num.min(GROUP, r.height - r.y) * r.stride
+        if group == 0 { return false }
+        let n = std.num.min(bytes.len() - at, group - r.filled)
+        let to = r.stride + r.filled
+        let _ = std.slice.copy_bytes(mut r.raw[to..to + n], bytes[at..at + n])
+        at += n
+        r.filled += n
+        // The next row refers to this group unless its filter, when already here, says otherwise
+        if r.filled == group && !r.finish_group(group / r.stride, at == bytes.len() || bytes[at] >= 2) { return false }
+    }
+    true
+}
+
+/// Undo the filters of a full group and sample it. Only rows that are sampled, or that a filter below
+/// refers to, need that.
+fn Rows.finish_group(mut r: Rows, rows: u64, referred: bool) -> bool {
+    let stride = r.stride
+    let bytes = stride - 1
+    let wanted: [bool; 9] = [false; 9]
+    let y = r.sampled
+    while y < r.ys.len() && r.ys[y] < r.y + rows {
+        wanted[r.ys[y] - r.y + 1] = true
+        y += 1
+    }
+    // The package refuses a picture with any pixel outside its palette
+    let every = r.palette.len() > 0 && r.palette.len() < 768
+    let below = referred && r.y + rows < r.height
+    let k = rows
+    while k > 0 {
+        let f = r.raw[k * stride]
+        if f > 4 { return false }
+        if below || every { wanted[k] = true }
+        below = wanted[k] && f >= 2
+        k -= 1
+    }
+    {
+        let raw = r.raw.view_of_mut()
+        k = 1
+        while k <= rows {
+            let f = raw[k * stride]
+            let at = k * stride + 1
+            if !wanted[k] || f == 0 {
+                k += 1
+                continue
+            }
+            let same: u64 = 1
+            while k + same <= rows && wanted[k + same] && raw[(k + same) * stride] == f { same += 1 }
+            if f >= 3 && bytes >= 48 && r.bpp >= 3 && same >= 4 {
+                if same >= 8 && (r.bpp == 3 || f == 4) {
+                    if r.bpp == 4 { image.png_wave8_rgba(mut raw, at, at - stride, stride, bytes, f) }
+                    else if f == 3 { image.png.wave8_rgb_avg(mut raw, at, at - stride, stride, bytes) }
+                    else { image.png_wave8_rgb(mut raw, at, at - stride, stride, bytes, f) }
+                    k += 8
+                } else {
+                    if r.bpp == 4 { image.png_wave4_rgba(mut raw, at, at - stride, stride, bytes, f) }
+                    else { image.png_wave4_rgb(mut raw, at, at - stride, stride, bytes, f) }
+                    k += 4
+                }
+                continue
+            }
+            unfilter(mut raw, f, at, at - stride, bytes, r.bpp)
+            k += 1
+        }
+    }
+    if every {
+        for k in 1..rows + 1 {
+            let most: u8 = 0
+            for v in r.raw[k * stride + 1..(k + 1) * stride] { most = std.num.max(most, v) }
+            if most.to_u64() * 3 >= r.palette.len() { return false }
+        }
+    }
+    while r.sampled < y {
+        let row = (r.ys[r.sampled] - r.y + 1) * stride + 1
+        for x in r.xs {
+            let at = row + x * r.bpp
+            if r.bpp >= 3 {
+                r.out.push_bytes(r.raw[at..at + 3])
+            } else if r.palette.len() > 0 {
+                let c = r.raw[at].to_u64() * 3
+                r.out.push_bytes(r.palette[c..c + 3])
+            } else {
+                for _ in 0..3u64 { r.out.push(r.raw[at]) }
+            }
+        }
+        r.sampled += 1
+    }
+    r.y += rows
+    r.filled = 0
+    let raw = r.raw.view_of_mut()
+    if referred { move_down(mut raw, rows * stride, stride) }
+    true
+}
+
+/// Undo one row's filter, given the row above. May read up to 16 bytes past the row.
+@overflow(wrap)
+fn unfilter(mut raw: [u8], filter: u8, at: u64, above: u64, bytes: u64, bpp: u64) {
+    let i: u64 = 0
+    if filter == 2 {
+        while i + 32 <= bytes {
+            let v = std.simd.u8x32.wrapping_add(std.simd.u8x32.load(raw, at + i), std.simd.u8x32.load(raw, above + i))
+            std.simd.u8x32.store(v, mut raw, at + i)
+            i += 32
+        }
+        while i < bytes {
+            raw[at + i] += raw[above + i]
+            i += 1
+        }
+        return
+    }
+    if bpp >= 3 {
+        let left = std.simd.i16x8.splat(0)
+        let corner = left
+        let low = std.simd.i16x8.splat(255)
+        let one = std.simd.i16x8.splat(1)
+        let v = pixel(raw, at)
+        while i < bytes {
+            // Storing three-byte pixels as four spoils the next one, so it is read first
+            let next = pixel(raw, at + i + bpp)
+            if filter == 1 { left = (left + v) & low }
+            else {
+                let up = pixel(raw, above + i)
+                if filter == 3 { left = (((left + up) >> one) + v) & low }
+                else {
+                    let p = up - corner
+                    let q = left - corner
+                    let s = p + q
+                    p = std.simd.i16x8.max(p, -p)
+                    q = std.simd.i16x8.max(q, -q)
+                    s = std.simd.i16x8.max(s, -s)
+                    let near = std.simd.i16x8.select(q <= s, up, corner)
+                    left = (std.simd.i16x8.select(p <= std.simd.i16x8.min(q, s), left, near) + v) & low
+                    corner = up
+                }
+            }
+            let a = left.to_array()
+            let word = a[0].to_u32() | a[1].to_u32() << 8 | a[2].to_u32() << 16
+            if bpp == 4 {
+                std.bytes.store_u32_le_slice(mut raw, at + i, word | a[3].to_u32() << 24)
+            } else {
+                std.bytes.store_u16_le_slice(mut raw, at + i, word.to_u16())
+                raw[at + i + 2] = (word >> 16).to_u8()
+            }
+            v = next
+            i += bpp
+        }
+        return
+    }
+    while i < bytes {
+        let left: i32 = if i >= bpp { raw[at + i - bpp].to_i32() } else { 0 }
+        let up: i32 = if filter == 1 { 0 } else { raw[above + i].to_i32() }
+        if filter == 1 { raw[at + i] += left.to_u8() }
+        else if filter == 3 { raw[at + i] += ((left + up) >> 1).to_u8() }
+        else {
+            let corner: i32 = if i >= bpp { raw[above + i - bpp].to_i32() } else { 0 }
+            let p = (up - corner).abs()
+            let q = (left - corner).abs()
+            let s = (left + up - 2 * corner).abs()
+            raw[at + i] += (if p <= q && p <= s { left } else if q <= s { up } else { corner }).to_u8()
+        }
+        i += 1
+    }
+}
+
+/// Four bytes, widened.
+@inline(always)
+fn pixel(raw: [u8], at: u64) -> simd<i16, 8> {
+    let b = std.simd.u8x16.load(raw, at).to_array()
+    std.simd.i16x8.from_array([b[0].to_i16(), b[1].to_i16(), b[2].to_i16(), b[3].to_i16(), 0, 0, 0, 0])
+}
+
+// ---- Compressed input ----
+
+/// The deflate stream inside the IDAT chunks. `body` holds the part being read, and zeros after its end.
+struct Input {
+    body: Vec<u8>
+    /// The next chunk's offset in the file, what is left of the current one, and of the whole stream
+    chunk: u64
+    from: u64
+    left: u64
+    rest: u64
+    /// Zeros added to `body`
+    padding: u64
+    /// Bits read ahead, how many, and the next byte in `body`. Bits above `have` may hold part of that byte.
+    bits: u64
+    have: u64
+    at: u64
+    /// Whether the window has moved, and so has a full history
+    slid: bool
+}
+
+/// Drop what was read and top `body` up. Checks each chunk's CRC when reaching it.
+fn Input.refill(mut z: Input, data: [u8]) -> bool {
+    // An uncompressed block takes back the bytes in `bits`
+    let keep = std.num.max(z.at, 8) - 8
+    let len = z.body.len() - keep
+    let body = z.body.view_of_mut()
+    move_down(mut body, keep, len)
+    z.body.truncate(len)
+    z.at -= keep
+    while z.rest > 0 && z.body.len() < STAGE {
+        if z.left == 0 {
+            let size = big32(data, z.chunk).to_u64()
+            let start = z.chunk + 4
+            let end = start + 4 + size
+            if big32(data, end) != std.hash.crc32(data[start..end]) { return false }
+            z.from = start + 4
+            z.left = size
+            z.chunk = end + 4
+            continue
+        }
+        let n = std.num.min(std.num.min(z.left, z.rest), STAGE - z.body.len())
+        z.body.push_bytes(data[z.from..z.from + n])
+        z.from += n
+        z.left -= n
+        z.rest -= n
+    }
+    if z.rest == 0 && z.padding == 0 {
+        z.padding = 32
+        for _ in 0..32u64 { z.body.push(0) }
+    }
+    true
+}
+
+/// Whether more was read than there is.
+fn Input.overran(z: Input) -> bool { z.at - (z.have >> 3) > z.body.len() - z.padding }
+
+/// The next bits, at most 32.
+@overflow(wrap)
+fn Input.take(mut z: Input, width: u64) -> u64 {
+    if z.have < width && z.at + 8 <= z.body.len() {
+        z.bits |= std.bytes.load_u64_le(z.body, z.at) << z.have
+        z.at += (63 - z.have) >> 3
+        z.have |= 56
+    }
+    let v = z.bits & ((1u64 << width) - 1)
+    z.bits >>= width
+    z.have = if z.have < width { 0 } else { z.have - width }
+    v
+}
+
+// A code's entry is a `Step` and, apart from it because that is all the next lookup waits for, the number of
+// bits to drop. Literals have a harmless base and no run, so they and short matches take the same steps
+// without a branch.
+@derive(Copy)
+struct Step {
+    /// A mask for the extra bits, or one or two literals
+    low: u16
+    /// What the extra bits add to, or where a table for longer codes is
+    base: u16
+    /// Where the extra bits start
+    before: u8
+    /// Literals
+    count: u8
+    /// A match's length, or for `ODD` what is up
+    run: u8
+    pad: u8
+}
+
+/// Added to the bits of a length that still needs its distance
+const SLOW: u64 = 128
+/// Not a length either: the run says what
+const ODD: u64 = 192
+const BAD: u8 = 0
+const LONG: u8 = 1
+const END: u8 = 2
+const LIT_BITS: u64 = 12
+const DIST_BITS: u64 = 10
+/// Distances follow the literals, and tables for longer codes come after both
+const DISTS: u64 = 1 << LIT_BITS
+const ROOTS: u64 = DISTS + (1 << DIST_BITS)
+const LIT_MASK: u64 = DISTS - 1
+const DIST_MASK: u64 = (1 << DIST_BITS) - 1
+const LIT_REST: u64 = (1 << (15 - LIT_BITS)) - 1
+const DIST_REST: u64 = (1 << (15 - DIST_BITS)) - 1
+const ENTRIES: u64 = ROOTS + (LIT_REST + 1) * 288 + (DIST_REST + 1) * 32
+
+struct Table {
+    totals: Vec<u8>
+    steps: Vec<Step>
+}
+
+fn step(low: u64, base: u64, before: u64, count: u64, run: u64) -> Step {
+    Step { low: low.to_u16(), base: base.to_u16(), before: before.to_u8(), count: count.to_u8(), run: run.to_u8(), pad: 0 }
+}
+
+const LENGTH_BASE: [u16; 29] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+const LENGTH_MORE: [u8; 29] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+const DIST_BASE: [u16; 30] = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+
+/// The entry of symbol `s`, whose code ends after `w` bits.
+fn entry(s: u64, w: u64, distances: bool) -> (u64, Step) {
+    if distances {
+        if s >= 30 { return (ODD, step(0, 0, 0, 0, 0)) }
+        let more: u64 = if s < 4 { 0 } else { s / 2 - 1 }
+        return (w + more, step((1u64 << more) - 1, DIST_BASE[s].to_u64(), w, 0, 0))
+    }
+    if s < 256 { return (w, step(s, 128, 63, 1, 0)) }
+    if s == 256 { return (ODD, step(0, 0, w, 0, END.to_u64())) }
+    if s > 285 { return (ODD, step(0, 0, 0, 0, 0)) }
+    let more = LENGTH_MORE[s - 257].to_u64()
+    (SLOW + w + more, step((1u64 << more) - 1, LENGTH_BASE[s - 257].to_u64(), w, 0, 0))
+}
+
+fn Table.put(mut t: Table, at: u64, total: u64, s: Step) {
+    t.totals[at] = total.to_u8()
+    t.steps[at] = s
+}
+
+/// The symbols of a code by width, then by value, with their codes' bits in reading order.
+struct Code {
+    symbols: [u16; 512]
+    codes: [u16; 512]
+    /// Where each width starts, and the end
+    first: [u16; 17]
+}
+
+/// Fill in a code from its widths. False if they don't make one. `whole` wants every code used.
+@overflow(wrap)
+fn Code.set(mut c: Code, widths: [u8], whole: bool) -> bool {
+    let counts: [u32; 16] = [0; 16]
+    for w in widths { counts[w & 15] += 1 }
+    counts[0] = 0
+    let next: [u32; 16] = [0; 16]
+    let slot: [u32; 16] = [0; 16]
+    let code: u32 = 0
+    let n: u32 = 0
+    for w in 1..16u64 {
+        code <<= 1
+        next[w] = code
+        code += counts[w]
+        if code > 1u32 << w.to_u32() { return false }
+        c.first[w] = n.to_u16()
+        slot[w] = n
+        n += counts[w]
+    }
+    c.first[16] = n.to_u16()
+    if whole && code != 32768 { return false }
+    for s in 0..widths.len() {
+        let w = (widths[s] & 15).to_u64()
+        if w == 0 { continue }
+        let i = (slot[w] & 511).to_u64()
+        c.symbols[i] = s.to_u16()
+        c.codes[i] = std.compress.deflate.reverse_bits(next[w], w).to_u16()
+        next[w] += 1
+        slot[w] += 1
+    }
+    true
+}
+
+/// Repeat the first `size` entries from `at` after them.
+@overflow(wrap)
+fn Table.double(mut t: Table, at: u64, size: u64) {
+    let totals = t.totals.view_of_mut()
+    let steps = t.steps.view_of_mut()
+    if size >= 32 {
+        let i = at
+        while i < at + size {
+            std.simd.u8x32.store(std.simd.u8x32.load(totals, i), mut totals, i + size)
+            i += 32
+        }
+    } else {
+        for i in at..at + size { totals[i + size] = totals[i] }
+    }
+    let i = at
+    while size >= 4 && i < at + size {
+        let a = steps[i]
+        let b = steps[i + 1]
+        let c = steps[i + 2]
+        let d = steps[i + 3]
+        steps[size + i] = a
+        steps[size + i + 1] = b
+        steps[size + i + 2] = c
+        steps[size + i + 3] = d
+        i += 4
+    }
+    while i < at + size {
+        steps[size + i] = steps[i]
+        i += 1
+    }
+}
+
+/// Add tables for the codes that are longer than `main`, from `used` on.
+@overflow(wrap)
+fn Table.long_codes(mut t: Table, c: Code, at: u64, main: u64, mut used: u64, distances: bool) {
+    let size = 1u64 << (15 - main)
+    for w in main + 1..16 {
+        for i in c.first[w].to_u64()..c.first[w + 1].to_u64() {
+            let code = c.codes[i].to_u64()
+            let head = at + (code & ((1u64 << main) - 1))
+            if t.steps[head].run != LONG || t.totals[head].to_u64() != ODD {
+                t.put(head, ODD, step(0, used, 0, 0, LONG.to_u64()))
+                for j in used..used + size { t.put(j, ODD, step(0, 0, 0, 0, 0)) }
+                used += size
+            }
+            let from = t.steps[head].base.to_u64()
+            let (total, s) = entry(c.symbols[i].to_u64(), w, distances)
+            let j = code >> main
+            while j < size {
+                t.put(from + j, total, s)
+                j += 1u64 << (w - main)
+            }
+        }
+    }
+}
+
+/// Fill in the entries. One does two short literals, or a whole short match, when the codes fit. Each round
+/// adds what takes `w` bits to a table of that size, made of two copies of the last.
+@overflow(wrap)
+fn Table.fill(mut t: Table, c: Code, d: Code) {
+    let size: u64 = 1
+    t.put(DISTS, ODD, step(0, 0, 0, 0, 0))
+    for w in 1..DIST_BITS + 1 {
+        t.double(DISTS, size)
+        size *= 2
+        for i in d.first[w].to_u64()..d.first[w + 1].to_u64() {
+            let (total, s) = entry(d.symbols[i].to_u64(), w, true)
+            t.put(DISTS + d.codes[i].to_u64(), total, s)
+        }
+    }
+    t.put(0, ODD, step(0, 0, 0, 0, 0))
+    size = 1
+    // Where each width's literals end, and the lengths up to 32 that leave room for a distance
+    let ends: [u64; 16] = [0; 16]
+    let least = LIT_BITS + 1
+    let kinds: [(u64, u64, u64); 64] = [(0, 0, 0); 64]
+    let shorts: u64 = 0
+    for w in 1..LIT_BITS + 1 {
+        t.double(0, size)
+        size *= 2
+        let at = c.first[w].to_u64()
+        let end = c.first[w + 1].to_u64()
+        if at < end && c.symbols[at] < 256 && least > w { least = w }
+        while at < end {
+            let s = c.symbols[at].to_u64()
+            if s >= 256 { break }
+            t.put(c.codes[at].to_u64(), w, step(s, 128, 63, 1, 0))
+            at += 1
+        }
+        ends[w] = at
+        while at < end {
+            let (total, s) = entry(c.symbols[at].to_u64(), w, false)
+            let code = c.codes[at].to_u64()
+            t.put(code, total, s)
+            at += 1
+            if total == ODD || s.base > 32 || total - SLOW >= LIT_BITS { continue }
+            for x in 0..s.low.to_u64() + 1 {
+                let len = s.base.to_u64() + x
+                if len <= 32 && shorts < 64 {
+                    kinds[shorts] = (code | x << w, total - SLOW, len)
+                    shorts += 1
+                }
+            }
+        }
+        // Two literals
+        for v in least..w {
+            let u = w - v
+            if u < least { break }
+            for j in c.first[u].to_u64()..ends[u] {
+                let high = c.codes[j].to_u64() << v
+                let second = c.symbols[j].to_u64() << 8
+                for i in c.first[v].to_u64()..ends[v] { t.put((high | c.codes[i].to_u64()) & LIT_MASK, w, step(second | c.symbols[i].to_u64(), 128, 63, 2, 0)) }
+            }
+        }
+        // A match. One lane does it, so it can't repeat itself.
+        for k in 0..shorts {
+            let (code, u, len) = kinds[k & 63]
+            if u >= w { continue }
+            for j in d.first[w - u].to_u64()..d.first[w - u + 1].to_u64() {
+                let (total, s) = entry(d.symbols[j].to_u64(), w, true)
+                if total != ODD && s.base.to_u64() >= len { t.put((code | d.codes[j].to_u64() << u) & LIT_MASK, total, Step { run: len.to_u8(), ..s }) }
+            }
+        }
+    }
+    let used = ROOTS
+    t.long_codes(c, 0, LIT_BITS, mut used, false)
+    t.long_codes(d, DISTS, DIST_BITS, mut used, true)
+}
+
+/// Shuffles that repeat the first 1 to 15 bytes over a vector.
+const REPEAT: [u8; 256] = repeats()
+
+fn repeats() -> [u8; 256] {
+    let t: [u8; 256] = [0; 256]
+    for d in 1..16u64 { for i in 0..16u64 { t[d * 16 + i] = (i % d).to_u8() } }
+    t
+}
+
+/// Copy a match that may repeat itself. Writes up to 15 bytes past its end.
+@overflow(wrap)
+fn repeat(mut out: [u8], at: u64, back: u64, len: u64) {
+    let p = at
+    let end = p + len
+    if back >= 16 {
+        while p < end {
+            std.simd.u8x16.store(std.simd.u8x16.load(out, p - back), mut out, p)
+            p += 16
+        }
+        return
+    }
+    let v = std.simd.u8x16.swizzle(std.simd.u8x16.load(out, p - back), std.simd.u8x16.load(REPEAT, back * 16))
+    let step = 16 - 16 % back
+    while p < end {
+        std.simd.u8x16.store(v, mut out, p)
+        p += step
+    }
+}
+
+/// Unpack while nothing special comes up: with a full window behind, away from the ends of input and room.
+/// Each round does two entries, or one longer match. `FRONT` is twice what a `Step` can reach back, which
+/// makes every offset here provably in range.
+@overflow(wrap)
+fn sprint(mut z: Input, totals: [u8], steps: [Step], mut pos: u64, mut out: [u8]) {
+    let body: [u8] = z.body
+    let len = body.len()
+    let room = out.len()
+    if totals.len() < ENTRIES || steps.len() < ENTRIES || len < 8 || len > 1 << 60 || room < FRONT + SLACK || room > 1 << 60 { return }
+    let safe = len - 8
+    let limit = room - SLACK
+    let bits = z.bits
+    let have = z.have
+    let at = z.at
+    let p = pos
+    if at > safe || p > limit || have > 63 { return }
+    if have < LIT_BITS {
+        bits |= std.bytes.load_u64_le(body, at) << (have & 63)
+        at += (63 ^ (have & 63)) >> 3
+        have |= 56
+    }
+    let t = totals[bits & LIT_MASK].to_u64()
+    while p <= limit && at <= safe && p >= FRONT {
+        let before = have
+        let word = bits | std.bytes.load_u64_le(body, at) << (have & 63)
+        at += (63 ^ (have & 63)) >> 3
+        have |= 56
+        let i = bits & LIT_MASK
+        if before < LIT_BITS {
+            i = word & LIT_MASK
+            t = totals[i].to_u64()
+        }
+        if t >= SLOW {
+            if t == ODD {
+                if steps[i].run != LONG { bits = word; break }
+                i = steps[i].base.to_u64() + ((word >> LIT_BITS) & LIT_REST)
+                if i >= ENTRIES { bits = word; break }
+                t = totals[i].to_u64()
+                if t == ODD { bits = word; break }
+            }
+            if t >= SLOW {
+                let rest = word >> (t & 63)
+                let j = DISTS + (rest & DIST_MASK)
+                let u = totals[j].to_u64()
+                if u == ODD {
+                    if steps[j].run != LONG { bits = word; break }
+                    j = steps[j].base.to_u64() + ((rest >> DIST_BITS) & DIST_REST)
+                    if j >= ENTRIES { bits = word; break }
+                    u = totals[j].to_u64()
+                    if u == ODD { bits = word; break }
+                }
+                let a = steps[i]
+                let b = steps[j]
+                let run = (a.base.to_u64() + ((word >> (a.before.to_u64() & 63)) & a.low.to_u64())) & 511
+                let back = b.base.to_u64() + ((rest >> (b.before.to_u64() & 63)) & b.low.to_u64())
+                bits = rest >> (u & 63)
+                have -= (t & 63) + u
+                t = totals[bits & LIT_MASK].to_u64()
+                let end = p + run
+                if back >= 32 {
+                    let to = p
+                    let from = p - back
+                    while to < end && from < end {
+                        std.simd.u8x32.store(std.simd.u8x32.load(out, from), mut out, to)
+                        std.simd.u8x32.store(std.simd.u8x32.load(out, from + 32), mut out, to + 32)
+                        to += 64
+                        from += 64
+                    }
+                } else if back == 1 {
+                    let lane = std.simd.u8x32.splat(out[p - 1])
+                    let to = p
+                    while to < end {
+                        std.simd.u8x32.store(lane, mut out, to)
+                        std.simd.u8x32.store(lane, mut out, to + 32)
+                        to += 64
+                    }
+                } else { repeat(mut out, p, back, run) }
+                p = end
+                continue
+            }
+        }
+        let rest = word >> (t & 63)
+        let j = rest & LIT_MASK
+        let u = totals[j].to_u64()
+        have -= t
+        {
+            let a = steps[i]
+            let to = p + a.count.to_u64()
+            let back = a.base.to_u64() + ((word >> (a.before.to_u64() & 63)) & a.low.to_u64())
+            let lane = std.simd.u8x32.load(out, to - back)
+            std.bytes.store_u16_le_slice(mut out, p, a.low)
+            std.simd.u8x32.store(lane, mut out, to)
+            p = to + a.run.to_u64()
+        }
+        bits = rest
+        t = u
+        if u >= SLOW { continue }
+        bits = rest >> (u & 63)
+        have -= u
+        t = totals[bits & LIT_MASK].to_u64()
+        {
+            let a = steps[j]
+            let to = p + a.count.to_u64()
+            let back = a.base.to_u64() + ((rest >> (a.before.to_u64() & 63)) & a.low.to_u64())
+            let lane = std.simd.u8x32.load(out, to - back)
+            std.bytes.store_u16_le_slice(mut out, p, a.low)
+            std.simd.u8x32.store(lane, mut out, to)
+            p = to + a.run.to_u64()
+        }
+    }
+    z.bits = bits
+    z.have = have
+    z.at = at
+    pos = p
+}
+
+/// Unpack a block's codes until it ends (1), something is wrong (2), or there may be too little input or room (0).
+@overflow(wrap)
+fn unpack(mut z: Input, totals: [u8], steps: [Step], window: u64, mut pos: u64, mut out: [u8]) -> u8 {
+    let body: [u8] = z.body
+    if body.len() < 16 || totals.len() < ENTRIES || steps.len() < ENTRIES || out.len() < FRONT + SLACK { return 2 }
+    let safe = body.len() - 16
+    let limit = out.len() - SLACK
+    let bits = z.bits
+    let have = z.have
+    let at = z.at
+    let p = pos
+    let state: u8 = 0
+    while at <= safe && p <= limit {
+        bits |= std.bytes.load_u64_le(body, at) << (have & 63)
+        at += (63 - have) >> 3
+        have |= 56
+        let i = bits & LIT_MASK
+        let t = totals[i].to_u64()
+        // Enough bits are here for four of these
+        let n: u64 = 0
+        while n < 4 && t < SLOW && steps[i].count > 0 {
+            std.bytes.store_u16_le_slice(mut out, p, steps[i].low)
+            p += steps[i].count.to_u64()
+            bits >>= t & 63
+            have -= t
+            i = bits & LIT_MASK
+            t = totals[i].to_u64()
+            n += 1
+        }
+        if n == 4 { continue }
+        if have < 48 {
+            bits |= std.bytes.load_u64_le(body, at) << (have & 63)
+            at += (63 - have) >> 3
+            have |= 56
+        }
+        if t == ODD {
+            if steps[i].run == LONG {
+                i = steps[i].base.to_u64() + ((bits >> LIT_BITS) & LIT_REST)
+                t = totals[i].to_u64()
+            }
+            if t == ODD {
+                state = 2
+                if steps[i].run == END {
+                    let w = steps[i].before.to_u64()
+                    bits >>= w & 63
+                    have -= w
+                    state = 1
+                }
+                break
+            }
+        }
+        let s = steps[i]
+        let extra = (bits >> (s.before.to_u64() & 63)) & s.low.to_u64()
+        bits >>= t & 63
+        have -= t & 63
+        if s.count > 0 {
+            out[p] = s.low.to_u8()
+            p += 1
+            continue
+        }
+        let len = s.run.to_u64()
+        let back = s.base.to_u64() + extra
+        if t >= SLOW {
+            len = back
+            let j = DISTS + (bits & DIST_MASK)
+            if steps[j].run == LONG { j = steps[j].base.to_u64() + ((bits >> DIST_BITS) & DIST_REST) }
+            let u = totals[j].to_u64()
+            if u == ODD { state = 2; break }
+            back = steps[j].base.to_u64() + ((bits >> (steps[j].before.to_u64() & 63)) & steps[j].low.to_u64())
+            bits >>= u & 63
+            have -= u
+        }
+        // Before the first slide the output starts at `FRONT`
+        if back > window || (back > p - FRONT && !z.slid) { state = 2; break }
+        repeat(mut out, p, back, len)
+        p += len
+    }
+    z.bits = bits
+    z.have = have
+    z.at = at
+    pos = p
+    state
+}
+
+/// Unpack the whole stream into `rows`.
+fn inflate(mut z: Input, data: [u8], window: u64, mut rows: Rows) -> bool {
+    let out: Vec<u8> = Vec.filled(FRONT + WINDOW + SLACK, 0)
+    let pos = FRONT
+    let sent = FRONT
+    let table = Table { totals: Vec.filled(ENTRIES, 0), steps: Vec.filled(ENTRIES, step(0, 0, 0, 0, 0)) }
+    let lengths: [u8; 320] = [0; 320]
+    let lit_code = Code { symbols: [0; 512], codes: [0; 512], first: [0; 17] }
+    let dist_code = Code { symbols: [0; 512], codes: [0; 512], first: [0; 17] }
+    // As many blocks as the package allows
+    let most = std.num.min(std.compress.deflate.DEFAULT_MAX_BLOCKS, rows.stride * rows.height + WALL_CAPS.max_chunks)
+    for _ in 0..most {
+        if z.rest > 0 && z.at + 1024 > z.body.len() && !z.refill(data) { return false }
+        let last = z.take(1) != 0
+        let kind = z.take(2)
+        if kind == 3 { return false }
+        if kind == 0 {
+            let _ = z.take(z.have & 7)
+            let len = z.take(16)
+            if z.take(16) != len ^ 0xffff { return false }
+            z.at -= z.have >> 3
+            z.bits = 0
+            z.have = 0
+            while len > 0 {
+                if z.at >= z.body.len() - z.padding {
+                    if z.rest == 0 || !z.refill(data) { return false }
+                }
+                if pos >= FRONT + WINDOW && !slide(mut z, mut out, mut pos, mut sent, mut rows) { return false }
+                let n = std.num.min(std.num.min(len, z.body.len() - z.padding - z.at), FRONT + WINDOW - pos)
+                let _ = std.slice.copy_bytes(mut out[pos..pos + n], z.body[z.at..z.at + n])
+                pos += n
+                z.at += n
+                len -= n
+            }
+        } else {
+            let hlit: u64 = 288
+            let hdist: u64 = 32
+            if kind == 1 {
+                for i in 0..320u64 { lengths[i] = if i < 144 { 8 } else if i < 256 { 9 } else if i < 280 { 7 } else if i < 288 { 8 } else { 5 } }
+            } else {
+                let b = image.png.FastBits { at: z.at, buf: z.bits, cnt: z.have }
+                let (l, d, _) = image.png.read_dyn_lengths(z.body, mut b, mut lengths) ?? return false
+                z.at = b.at
+                z.bits = b.buf
+                z.have = b.cnt
+                hlit = l
+                hdist = d
+                if !image.png.validate_dist_lengths(lengths, hlit, hdist) { return false }
+            }
+            if !lit_code.set(lengths[..hlit], true) || !dist_code.set(lengths[hlit..hlit + hdist], false) { return false }
+            table.fill(lit_code, dist_code)
+            while true {
+                let before = (pos, z.at)
+                let room = out.view_of_mut()
+                if window == HISTORY && (z.slid || pos >= FRONT + HISTORY) { sprint(mut z, table.totals, table.steps, mut pos, mut room) }
+                let got = unpack(mut z, table.totals, table.steps, window, mut pos, mut room)
+                if got == 1 { break }
+                if got != 0 { return false }
+                if pos > FRONT + WINDOW {
+                    if !slide(mut z, mut out, mut pos, mut sent, mut rows) { return false }
+                } else if z.rest > 0 {
+                    if !z.refill(data) { return false }
+                } else if before == (pos, z.at) { return false }
+            }
+        }
+        if z.padding > 0 && z.overran() { return false }
+        if last { return z.rest == 0 && z.at - (z.have >> 3) == z.body.len() - z.padding && rows.feed(out[sent..pos]) }
+    }
+    false
+}
+
+/// Hand over what is new in the window and keep the history.
+fn slide(mut z: Input, mut out: Vec<u8>, mut pos: u64, mut sent: u64, mut rows: Rows) -> bool {
+    if !rows.feed(out[sent..pos]) { return false }
+    // `pos` is past twice the history, so these don't overlap
+    let from = pos - HISTORY
+    let all = out.view_of_mut()
+    let i: u64 = 0
+    while i < HISTORY {
+        std.simd.u8x32.store(std.simd.u8x32.load(all, from + i), mut all, FRONT - HISTORY + i)
+        i += 32
+    }
+    pos = FRONT
+    sent = FRONT
+    z.slid = true
+    true
+}
+
+// ---- The file ----
+
+fn png_thumb(data: [u8]) -> Option<Rgb8> {
+    if data.len() < 33 || !data[..8].eq(b"\x89PNG\r\n\x1a\n") { return .None }
+    // This checks everything up to the first IDAT
+    let source = (try image.image_source(data, WALL_CAPS)).ok()?
+    let w = source.header.w.to_u64()
+    let h = source.header.h.to_u64()
+    let colour = data[25]
+    if data[24] != 8 || data[26] != 0 || data[27] != 0 || data[28] != 0 || w == 0 || h == 0 { return .None }
+    let bpp: u64 = match colour { 0 | 3 => 1, 2 => 3, 4 => 2, 6 => 4, _ => return .None }
+    let size = (w * bpp + 1) * h
+    if size > 268435456 { return .None }
+    let palette: Vec<u8> = []
+    let first: u64 = 0
+    let total: u64 = 0
+    let done = false
+    let at: u64 = 8
+    for _ in 0..WALL_CAPS.max_chunks - 2 {
+        if data.len() - at < 12 { return .None }
+        let len = big32(data, at).to_u64()
+        if len > data.len() - at - 12 { return .None }
+        let name = data[at + 4..at + 8]
+        let idat = name.eq(b"IDAT")
+        if idat {
+            if done { return .None }
+            if total == 0 && first == 0 { first = at }
+            total += len
+        } else if name.eq(b"IEND") {
+            if len != 0 || at + 12 != data.len() || big32(data, at + 8) != 0xae426082 { return .None }
+            break
+        } else {
+            if first != 0 {
+                done = true
+                // Only optional chunks may follow
+                if name[0] & 0x20 == 0 || name.eq(b"tRNS") || name[2] & 0x20 != 0 { return .None }
+                for c in name { if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) { return .None } }
+            }
+            if name.eq(b"PLTE") && colour == 3 { palette = data[at + 8..at + 8 + len].to_vec() }
+        }
+        at += len + 12
+    } else { return .None }
+    if first == 0 || total < 7 || total > 268435456 || (colour == 3 && palette.len() == 0) { return .None }
+
+    let z = Input { body: Vec.with_capacity(STAGE + 64), chunk: first, from: 0, left: 0, rest: total, padding: 0, bits: 0, have: 0, at: 0, slid: false }
+    // The Adler-32 at the end isn't part of the deflate stream
+    let sum = last_word(data, first, total)
+    z.rest -= 4
+    if !z.refill(data) { return .None }
+    let method = z.take(8)
+    let flags = z.take(8)
+    if method & 15 != 8 || method >> 4 > 7 || (method * 256 + flags) % 31 != 0 || flags & 0x20 != 0 { return .None }
+    let (tw, th) = thumb_size(w, h)
+    let stride = w * bpp + 1
+    let rows = Rows {
+        bpp, stride, height: h, raw: Vec.filled((GROUP + 1) * stride + 64, 0), filled: 0, y: 0, xs: samples(w, tw), ys: samples(h, th), sampled: 0,
+        palette, out: Vec.with_capacity(tw * th * 3), adler: 1,
+    }
+    if !inflate(mut z, data, 1u64 << ((method >> 4) + 8), mut rows) || rows.y != h || rows.adler != sum { return .None }
+    // `refill` stops at the checksum, which may leave chunks that it hasn't checked
+    while z.chunk + 12 <= data.len() && data[z.chunk + 4..z.chunk + 8].eq(b"IDAT") {
+        let end = z.chunk + 8 + big32(data, z.chunk).to_u64()
+        if big32(data, end) != std.hash.crc32(data[z.chunk + 4..end]) { return .None }
+        z.chunk = end + 4
+    }
+    .Some(Rgb8 { w: tw, h: th, px: rows.out })
+}
+
+/// The last four bytes of the IDAT chunks from `first`, `total` bytes in all.
+fn last_word(data: [u8], first: u64, total: u64) -> u32 {
+    let at = first
+    let seen: u64 = 0
+    let word: u32 = 0
+    while seen < total {
+        let len = big32(data, at).to_u64()
+        for i in std.num.max(seen, total - 4)..seen + len { word = word << 8 | data[at + 8 + i - seen].to_u32() }
+        seen += len
+        at += len + 12
+    }
+    word
+}

@@ -6,7 +6,7 @@ const RECORDER: str = "gpu-screen-recorder"
 const MAX_FPS: i64 = 60
 
 /// What the standard library has no wrapper for. Only call these while there are no other
-/// threads, except `pidfd_open` and `mallopt`.
+/// threads, except `pidfd_open`, `mallopt` and `fcntl`.
 shareable extern service Posix {
     fn fork() -> i32 fails { std.os.Errno } = "fork"
     fn setsid() -> i32 fails { std.os.Errno } = "setsid"
@@ -14,6 +14,7 @@ shareable extern service Posix {
     fn daemon(keep_dir: i32, keep_streams: i32) -> i32 fails { std.os.Errno } = "daemon"
     fn pidfd_open(pid: i32, flags: u32) -> i32 fails { std.os.Errno } = "pidfd_open"
     fn mallopt(what: i32, value: i32) -> i32 = "mallopt"
+    fn fcntl(fd: i32, what: i32, value: i32) -> i32 fails { std.os.Errno } = "fcntl"
 }
 
 pub bundle Rec = { Sys, std.sys.ProcSys, Posix }
