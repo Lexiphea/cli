@@ -1,0 +1,547 @@
+/// Files, paths and environment, straight on libc so that every failure is an errno.
+namespace caelestia
+
+/// Everything this program touches outside itself.
+pub bundle Sys = { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random, std.os.Libc, Posix }
+
+/// What a wallpaper preview needs. All of it can be shared between threads.
+pub bundle Work = { std.sys.Fs, std.sys.Process, std.os.Libc, Posix }
+
+/// Why a command stopped early.
+pub enum Stop {
+    /// An error (exit 1). Effects recorded so far still run, as they did in the Python CLI.
+    Fail { msg: str }
+    /// A missing file that some callers report differently.
+    Missing
+    /// A bad command line (exit 2).
+    Usage { msg: str }
+    /// `-h`/`--help`
+    Help
+}
+
+/// An errno the way Rust's `io::Error` prints it, so both binaries report the same text.
+pub fn errno_text(code: i32) -> str {
+    let e = std.os.Errno { code }
+    "${e.message()} (os error ${code})"
+}
+
+/// The locations the CLI resolves from the environment.
+pub struct Paths {
+    pub home: str
+    pub config: str
+    pub data: str
+    pub c_config: str
+    pub c_state: str
+    pub c_cache: str
+    pub cli_data: str
+    pub wallpapers: str
+}
+
+/// Drops `//`, `/./` and trailing slashes, as pathlib does (`..` stays).
+pub fn clean_path(p: str) -> str {
+    let out = ""
+    if p.starts_with("/") { out.push("/") }
+    let first = true
+    for part in p.split("/") {
+        if part.is_empty() || (part == "." && !(first && !p.starts_with("/"))) { continue }
+        if !first { out.push("/") }
+        out.push(part)
+        first = false
+    }
+    out
+}
+
+priv fn env_dir(name: str, home: str, fallback: str) -> str needs { std.sys.Env } {
+    match std.sys.Env.var(name) {
+        .Some(v) => clean_path(v),
+        .None => std.path.join(home, fallback),
+    }
+}
+
+pub fn Paths.from_env() -> Paths needs { std.sys.Env, std.sys.Process } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let config = env_dir("XDG_CONFIG_HOME", home, ".config")
+    let data = env_dir("XDG_DATA_HOME", home, ".local/share")
+    let state = env_dir("XDG_STATE_HOME", home, ".local/state")
+    let cache = env_dir("XDG_CACHE_HOME", home, ".cache")
+    let pictures = env_dir("XDG_PICTURES_DIR", home, "Pictures")
+    let wallpapers = match std.sys.Env.var("CAELESTIA_WALLPAPERS_DIR") {
+        .Some(v) => clean_path(v),
+        .None => "$pictures/Wallpapers",
+    }
+    // <checkout>/blood/target/caelestia: templates and static schemes come from the same checkout
+    let exe = std.sys.Process.self_path() ?? ""
+    let root = exe
+    for _ in 0..3u64 { root = std.path.parent(root) ?? "" }
+    Paths {
+        c_config: "$config/caelestia",
+        c_state: "$state/caelestia",
+        c_cache: "$cache/caelestia",
+        cli_data: "$root/src/caelestia/data",
+        home,
+        config,
+        data,
+        wallpapers,
+    }
+}
+
+pub fn read_bytes(path: str) -> std.bytes.Bytes needs { std.os.Libc } fails { std.os.Errno } {
+    let b = std.bytes.Bytes.new()
+    std.os.read_file(path, mut b)?
+    b
+}
+
+/// A file as text, `.None` when it can't be read or isn't UTF-8.
+pub fn read_opt(path: str) -> Option<str> needs { std.os.Libc } {
+    try { .Some(read_bytes(path)?.to_str()?) } catch { std.os.Errno { .. } => .None, std.Malformed { .. } => .None }
+}
+
+/// `Path.read_text()`: UTF-8 with universal newlines.
+pub fn read_text(path: str) -> str needs { std.os.Libc } fails { std.os.Errno } {
+    let t = try { read_bytes(path)?.to_str()? } catch {
+        std.Malformed { .. } => fail std.os.Errno { code: std.os.EINVAL },
+        e => fail e,
+    }
+    if t.contains("\r") { t.replace("\r\n", "\n").replace("\r", "\n") } else { t }
+}
+
+pub fn is_file(path: str) -> bool needs { std.os.Libc } { path_mode(path) & 0xf000 == 0x8000 }
+
+pub fn is_dir(path: str) -> bool needs { std.os.Libc } { path_mode(path) & 0xf000 == 0x4000 }
+
+pub fn exists(path: str) -> bool needs { std.os.Libc } { path_mode(path) != 0 }
+
+/// `st_mode` of what `path` resolves to, 0 when it doesn't.
+pub fn path_mode(path: str) -> u16 needs { std.os.Libc } {
+    try { std.sys.stat_mode(std.os.stat_bytes(path)?) } catch { std.os.Errno { .. } => 0 }
+}
+
+pub fn is_symlink(path: str) -> bool needs { std.os.Libc } {
+    try { std.sys.stat_mode(std.os.lstat(path)?) & 0xf000 == 0xa000 } catch { std.os.Errno { .. } => false }
+}
+
+/// `realpath`, for callers that only care whether the path resolves.
+pub fn canonical(path: str) -> Option<str> needs { std.sys.Fs } {
+    (try std.sys.Fs.resolve(path)).ok()
+}
+
+/// A listed name's kind, following symlinks: does it hold a directory (`want_dir`) or a regular file?
+pub fn entry_is(dir: str, e: std.sys.DirEntry, want_dir: bool) -> bool needs { std.os.Libc } {
+    match e.kind {
+        .File => !want_dir,
+        .Dir => want_dir,
+        _ => {
+            let path = std.path.join(dir, e.name)
+            if want_dir { is_dir(path) } else { is_file(path) }
+        }
+    }
+}
+
+const O_WRONLY: i32 = 0o1
+const O_CREAT: i32 = 0o100
+const O_EXCL: i32 = 0o200
+const O_NOCTTY: i32 = 0o400
+const O_TRUNC: i32 = 0o1000
+const O_NONBLOCK: i32 = 0o4000
+const O_CLOEXEC: i32 = 0o2000000
+
+/// Write a whole file, keeping its inode (`Path.write_text`).
+pub fn write_file(path: str, content: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
+    let fd = std.os.open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o666)?
+    defer std.os.close_quiet(move fd)
+    std.os.write_all(fd, content)?
+}
+
+priv fn open_temp(tmp: str) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+    std.os.open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)?
+}
+
+/// A 0600 temporary file in the same directory, renamed over `path`. The name carries the pid, and a
+/// clash with another writer takes the next number.
+pub fn atomic_write(path: str, content: [u8]) needs { std.os.Libc, std.sys.Process } fails { std.os.Errno } {
+    std.os.close_quiet(atomic_write_open(path, content)?)
+}
+
+/// `atomic_write`, returning the file still open.
+pub fn atomic_write_open(path: str, content: [u8]) -> std.os.Fd needs { std.os.Libc, std.sys.Process } fails { std.os.Errno } {
+    let dir = std.path.parent(path) ?? "."
+    let pid = std.sys.Process.pid()
+    let made_dir = false
+    let seq: u64 = 0
+    while true {
+        let tmp = "$dir/tmp.${pid}.${seq}"
+        let opened = try open_temp(tmp)
+        let code: i32 = match move opened {
+            .Ok(fd) => {
+                let failed: i32 = try {
+                    std.os.write_all(fd, content)?
+                    std.os.rename(tmp, path)?
+                    0
+                } catch { std.os.Errno { code } => code }
+                if failed == 0 { return fd }
+                std.os.close_quiet(move fd)
+                std.os.unlink_quiet(tmp)
+                fail std.os.Errno { code: failed }
+            }
+            .Err(std.os.Errno { code }) => code,
+        }
+        if code == std.os.EEXIST {
+            seq += 1
+        } else if code == std.os.ENOENT && !made_dir {
+            std.os.mkdir_all(dir)?
+            made_dir = true
+        } else {
+            fail std.os.Errno { code }
+        }
+    }
+    fail std.os.Errno { code: std.os.EEXIST }
+}
+
+/// `n` picks one of `0..n`.
+pub fn rand_below(n: u64) -> u64 needs { std.sys.Clock, std.sys.Random } {
+    let x: u64 = 0
+    let b = std.sys.Random.bytes(8) ?? []
+    for v in b { x = (x << 8) | v.to_u64() }
+    if b.is_empty() { x = std.sys.Clock.now() }
+    x % n
+}
+
+pub fn search_path() -> str needs { std.sys.Env } { std.sys.Env.var("PATH") ?? "/bin:/usr/bin" }
+
+/// `shutil.which`.
+pub fn which(cmd: str) -> Option<str> needs { std.sys.Env, std.os.Libc } { which_in(search_path(), cmd) }
+
+pub fn which_in(path: str, cmd: str) -> Option<str> needs { std.os.Libc } {
+    for d in path.split(":") {
+        let p = std.path.join(d, cmd)
+        let mode = path_mode(p)
+        if mode & 0xf000 != 0x4000 && mode & 0o111 != 0 { return .Some(p) }
+    }
+    .None
+}
+
+pub fn io_code(kind: std.sys.IoKind) -> i32 {
+    match kind {
+        .NotFound => std.os.ENOENT,
+        .Denied => std.os.EACCES,
+        .Exists => std.os.EEXIST,
+        .NotDir => std.os.ENOTDIR,
+        .IsDir => std.os.EISDIR,
+        .NotEmpty => std.os.ENOTEMPTY,
+        .TimedOut => std.os.ETIMEDOUT,
+        .BrokenPipe => std.os.EPIPE,
+        .WouldBlock => std.os.EAGAIN,
+        .Other { code } => code,
+        _ => std.os.EINVAL,
+    }
+}
+
+/// How to start a child. Everything is inherited unless it says otherwise.
+pub struct Spawn {
+    pub stdin: std.sys.StdinMode = .Inherit
+    pub stdout: std.sys.Stream = .Inherit
+    pub stderr: std.sys.Stream = .Inherit
+    /// The whole environment, from `env_with`
+    pub env: Option<Vec<str>> = .None
+    /// Its own session, so it can outlive us
+    pub detached: bool = false
+}
+
+/// This process's environment with some variables added or replaced.
+pub fn env_with(extra: Vec<(str, str)>) -> Option<Vec<str>> needs { std.sys.Env } {
+    let env: Vec<str> = []
+    for (k, v) in std.sys.Env.vars() {
+        if !extra.any({ e => e.0 == k }) { env.push("$k=$v") }
+    }
+    for (k, v) in extra { env.push("$k=$v") }
+    .Some(env)
+}
+
+pub fn spawn(argv: Vec<str>, how: Spawn) -> std.sys.IoChild needs { std.sys.Process } fails { std.os.Errno } {
+    let cmd = std.sys.command(argv[0])
+    for i in 1..argv.len() { cmd.args.push(argv[i].clone()) }
+    cmd.env = how.env.clone()
+    let opts = std.sys.SpawnOptions {
+        stdin: how.stdin,
+        stdout: how.stdout.clone(),
+        stderr: how.stderr.clone(),
+        own_group: false,
+        reset_sigpipe: false,
+        detached: how.detached,
+    }
+    try { std.sys.spawn_io(cmd, opts)? } catch { std.sys.IoError { kind, .. } => fail std.os.Errno { code: io_code(kind) } }
+}
+
+/// A process to wait for, by a descriptor when the kernel has them.
+pub fn watch_pid(pid: i32) -> i32 needs { Posix } { (try Posix.pidfd_open(pid, 0)).ok() ?? -1 }
+
+/// Block until a watched process exits, and stop watching it.
+pub fn await_exit(fd: i32) needs { std.os.Libc } {
+    if fd < 0 { return }
+    let _ = std.os.term_poll(fd, 1, -1)
+    std.os.close_quiet(std.os.from_raw(fd))
+}
+
+/// Wait for a child whose output has been read. On its own, `IoChild.wait` only looks every 10 ms.
+pub fn wait_child(move c: std.sys.IoChild) -> std.sys.Exit needs { std.sys.Process, std.os.Libc, Posix } fails { std.os.Errno } {
+    await_exit(watch_pid(c.pid().to_i32()))
+    try { std.sys.IoChild.wait(move c)? } catch { std.sys.IoError { kind, .. } => fail std.os.Errno { code: io_code(kind) } }
+}
+
+/// Run to completion.
+pub fn run_status(argv: Vec<str>, how: Spawn) -> std.sys.Exit needs { std.sys.Process, std.os.Libc, Posix } fails { std.os.Errno } {
+    wait_child(spawn(argv, how)?)?
+}
+
+/// Start and leave running.
+pub fn run_detached(argv: Vec<str>, how: Spawn) needs { std.sys.Process } fails { std.os.Errno } {
+    let_go(spawn(argv, how)?)
+}
+
+/// Leave a child running.
+pub fn let_go(move c: std.sys.IoChild) needs { std.sys.Process } {
+    match move std.sys.IoChild.detach(move c) {
+        .Ok(_) => {}
+        .Err(std.sys.IoDetachError { child, .. }) => std.sys.IoChild.abort(move child),
+    }
+}
+
+/// Run to completion with `input` on stdin; a child that stops reading early is not an error.
+pub fn run_input(argv: Vec<str>, input: [u8], how: Spawn) -> std.sys.Exit needs { std.sys.Process, std.os.Libc, Posix } fails { std.os.Errno } {
+    let c = spawn(argv, Spawn { stdin: .Pipe, ..how.clone() })?
+    let _ = try c.write_all(input)
+    c.close_stdin()
+    wait_child(move c)?
+}
+
+/// Run to completion, returning stdout's bytes.
+pub fn run_output(argv: Vec<str>, how: Spawn) -> (std.sys.Exit, std.bytes.Bytes) needs { std.sys.Process, std.os.Libc, Posix } fails { std.os.Errno } {
+    let c = spawn(argv, Spawn { stdout: .Capture, ..how.clone() })?
+    let out = std.bytes.Bytes.with_capacity(65536)
+    let read = try {
+        while c.read_stdout_some(mut out)? > 0 {}
+        0
+    } catch { std.sys.IoError { kind, .. } => io_code(kind) }
+    if read != 0 {
+        // It may be stuck writing what nobody reads any more
+        std.sys.IoChild.abort(move c)
+        fail std.os.Errno { code: read }
+    }
+    (wait_child(move c)?, move out)
+}
+
+pub fn succeeded(e: std.sys.Exit) -> bool { e is .Code(0) }
+
+/// `ExitStatus`'s text in Rust: `exit status: 1`, `signal: 9`.
+pub fn exit_text(e: std.sys.Exit) -> str {
+    match e {
+        .Code(code) => "exit status: ${code}",
+        .Signal(number) => "signal: ${number}${signal_name(number)}",
+        .Unknown => "unknown exit status",
+    }
+}
+
+fn signal_name(n: u8) -> str {
+    match n {
+        1 => " (SIGHUP)",
+        2 => " (SIGINT)",
+        3 => " (SIGQUIT)",
+        6 => " (SIGABRT)",
+        9 => " (SIGKILL)",
+        11 => " (SIGSEGV)",
+        13 => " (SIGPIPE)",
+        15 => " (SIGTERM)",
+        _ => "",
+    }
+}
+
+/// Write to stdout. A closed pipe is not an error, nor a reason to be killed by SIGPIPE.
+pub fn put_out(b: [u8]) needs { std.sys.Stdio, std.sys.Process } {
+    try {
+        let quiet = std.sys.ignore_sigpipe_scoped()?
+        let _ = try std.sys.Stdio.write_out(b)
+        quiet.restore()
+    } catch { _ => { let _ = try std.sys.Stdio.write_out(b) } }
+}
+
+/// Write a short message to a pipe whose reader may be gone.
+pub fn tell(fd: i32, msg: str) needs { std.os.Libc, std.sys.Process } {
+    let .Ok(quiet) = try std.sys.ignore_sigpipe_scoped() else { return }
+    let _ = try std.os.Libc.write(fd, msg)
+    quiet.restore()
+}
+
+/// Text printed right away, for commands that stream.
+pub fn say(line: str) needs { std.sys.Stdio, std.sys.Process } { put_out("$line\n") }
+
+pub fn kill_pid(pid: i32, sig: i32) needs { std.sys.ProcSys } { let _ = std.sys.ProcSys.kill(pid, sig) }
+
+/// Is `pid` a running process, and not a zombie?
+pub fn pid_alive(pid: i32) -> bool needs { std.os.Libc } {
+    let .Ok(stat) = try read_bytes("/proc/${pid}/stat") else { return false }
+    // The state follows the name in brackets: `123 (name) Z ...`
+    let text = std.text.from_utf8_lossy(stat)
+    let at = std.text.rfind(text, ")") ?? 0
+    !text[at..].starts_with(") Z")
+}
+
+/// Processes whose `argv[0]` is called `name`.
+pub fn pids_by_name(name: str) -> Vec<i32> needs { std.sys.Process, std.os.Libc } {
+    let out: Vec<i32> = []
+    let .Ok(entries) = try std.os.list_dir("/proc") else { return out }
+    for e in entries {
+        let pid: Option<u32> = try std.num.parse_u32(e.name)
+        let .Some(n) = pid else { continue }
+        if n == std.sys.Process.pid() { continue }
+        let .Ok(cmdline) = try read_bytes("/proc/${n}/cmdline") else { continue }
+        let b: [u8] = cmdline
+        let argv0 = std.text.from_utf8_lossy(b[..b.find_byte(0, b.len(), 0)])
+        if (std.path.file_name(argv0) ?? "") == name { out.push(n.to_i32()) }
+    }
+    out
+}
+
+/// `notify-send -a caelestia-cli ...`, waiting for it. Returns its trimmed stdout.
+pub fn notify(args: Vec<str>) -> str needs { std.sys.Process, std.os.Libc, Posix } fails { std.os.Errno, Stop } {
+    let argv: Vec<str> = ["notify-send", "-a", "caelestia-cli"]
+    argv.append_cloned(args)
+    let (exit, out) = run_output(argv, Spawn {})?
+    if !succeeded(exit) { fail Stop.Fail { msg: "notify-send failed: ${exit_text(exit)}" } }
+    std.text.from_utf8_lossy(out).trim()
+}
+
+pub fn hypr_socket() -> str needs { std.sys.Env } {
+    let runtime = std.sys.Env.var("XDG_RUNTIME_DIR") ?? "None"
+    let instance = std.sys.Env.var("HYPRLAND_INSTANCE_SIGNATURE") ?? "None"
+    "$runtime/hypr/$instance/.socket.sock"
+}
+
+/// `j/<msg>` to Hyprland's socket, as JSON.
+pub fn hypr_json(msg: str) -> std.json.Value needs { std.sys.Env, std.os.Libc } fails { std.os.Errno, Stop } { hypr_ask(hypr_socket(), msg)? }
+
+fn hypr_ask(socket: str, msg: str) -> std.json.Value needs { std.os.Libc } fails { std.os.Errno, Stop } {
+    let fd = std.os.unix_connect(socket)?
+    defer std.os.close_quiet(move fd)
+    std.os.send_all(fd, "j/$msg")?
+    let buf = std.bytes.Bytes.new()
+    while buf.read_from_fd(fd, 8192)? > 0 {}
+    try { std.json.Value.parse_bytes(buf)? } catch { std.json.Bad { .. } => fail Stop.Fail { msg: "invalid JSON from Hyprland" } }
+}
+
+/// Is Hyprland running a Lua config? Any failure means no.
+pub fn is_lua_config(socket: str) -> bool needs { std.os.Libc } {
+    try {
+        let v = hypr_ask(socket, "status")?
+        if v.get_view("configProvider") is .Some(x) { (x.as_str() ?? "") == "lua" } else { false }
+    } catch { _ => false }
+}
+
+/// Python truthiness of a JSON value.
+pub fn truthy(v: std.json.Value) -> bool {
+    if v.is_null() { false }
+    else if v.is_bool() { v.as_bool() ?? false }
+    else if v.is_number() { (v.as_f64() ?? 1.0) != 0.0 }
+    else if v.is_str() { (v.as_str() ?? "") != "" }
+    else { v.len() > 0 }
+}
+
+/// Python `s[a:b]` on characters.
+pub fn char_slice(s: str, a: u64, b: u64) -> str {
+    let out = ""
+    let i: u64 = 0
+    for c in s.chars() {
+        if i >= b { break }
+        if i >= a { out.push_scalar(c) }
+        i += 1
+    }
+    out
+}
+
+/// `int(s, 16)` for short slices: surrounding whitespace and a sign are allowed.
+pub fn py_int16(s: str) -> Option<i64> {
+    let t = s.trim()
+    let neg = t.starts_with("-")
+    let i: u64 = if neg || t.starts_with("+") { 1 } else { 0 }
+    if i == t.len() { return .None }
+    let v: i64 = 0
+    while i < t.len() {
+        let d = hex_digit(t.byte(i))
+        if d < 0 { return .None }
+        v = v * 16 + d
+        i += 1
+    }
+    .Some(if neg { -v } else { v })
+}
+
+/// A hex digit's value, or -1.
+pub fn hex_digit(b: u8) -> i64 {
+    if b >= '0' && b <= '9' { (b - '0').to_i64() }
+    else if b >= 'a' && b <= 'f' { (b - 'a').to_i64() + 10 }
+    else if b >= 'A' && b <= 'F' { (b - 'A').to_i64() + 10 }
+    else { -1 }
+}
+
+pub fn hex(bytes: [u8]) -> str {
+    let out = std.text.with_capacity(bytes.len() * 2)
+    for b in bytes {
+        out.push_byte(HEX[b >> 4])
+        out.push_byte(HEX[b & 15])
+    }
+    out
+}
+
+pub fn hash_bytes(bytes: [u8]) -> str { hex(std.crypto.sha256(bytes)) }
+
+/// SHA-256 of a file's contents.
+pub fn hash_file(path: str) -> str needs { std.os.Libc } fails { std.os.Errno } {
+    let fd = std.os.open(path, O_CLOEXEC, 0)?
+    defer std.os.close_quiet(move fd)
+    let h = std.crypto.Sha256.new()
+    let buf: [u8; 32768] = [0; 32768]
+    while true {
+        let n = std.os.read(fd, mut buf)?
+        if n == 0 { break }
+        h.update(buf[..n])
+    }
+    hex(h.finish())
+}
+
+/// What identifies a file's current contents: device, inode, size, mtime and ctime. The text matches
+/// the Rust CLI's, which shares this cache.
+pub fn file_stamp(path: str) -> str needs { std.os.Libc } fails { std.os.Errno } {
+    let st = std.os.stat_bytes(path)?
+    let m = std.sys.stat_mtime(st)
+    let c = std.sys.stat_ctime(st)
+    "${std.sys.stat_dev(st)} ${std.sys.stat_ino(st)} ${std.sys.stat_size(st)} ${m.sec}.${m.nsec} ${c.sec}.${c.nsec}"
+}
+
+/// The digest remembered under `key`, if the file still has the same stamp.
+priv fn memo_lookup(key: str, stamp: str) -> Option<str> needs { std.os.Libc } {
+    let s = read_opt(key)?
+    let at = std.text.rfind(s, " ") ?? 0
+    if s[..at] == stamp && s.len() - at == 65 { .Some(s[at + 1..].clone()) } else { .None }
+}
+
+/// Where a file's remembered digest lives, and the digest if it still holds.
+pub struct Memo { pub key: str, pub stamp: str, pub hash: Option<str> }
+
+pub fn memo_find(memo: str, path: str) -> Memo needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let stamp = file_stamp(path)?
+    let absolute = if path.starts_with("/") { clean_path(path) } else {
+        clean_path(std.path.join(canonical(".") ?? "/", path))
+    }
+    let key = "$memo/${hash_bytes(absolute)}"
+    let hash = memo_lookup(key, stamp)
+    if hash is .None {
+        // Setting a wallpaper resolves symlinks. Share that key on a miss, without making hits resolve.
+        if canonical(path) is .Some(resolved) && resolved != absolute {
+            key = "$memo/${hash_bytes(resolved)}"
+            hash = memo_lookup(key, stamp)
+        }
+    }
+    Memo { key, stamp, hash }
+}
+
+pub fn memo_save(m: Memo, hash: str) needs { std.os.Libc, std.sys.Process } {
+    let _ = try atomic_write(m.key, "${m.stamp} $hash")
+}

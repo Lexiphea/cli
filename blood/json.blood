@@ -1,0 +1,88 @@
+/// JSON the way Python's `json.dumps` writes it: `", "` and `": "` separators, ASCII only.
+namespace caelestia
+
+// A scheme's colours are a `Map<str, str>` throughout: name -> hex, in file order.
+
+const HEX: [u8; 16] = b"0123456789abcdef"
+
+priv fn push_unit(mut out: std.bytes.Bytes, u: u32) {
+    out.push_str("\\u")
+    out.push_byte(HEX[(u >> 12) & 15])
+    out.push_byte(HEX[(u >> 8) & 15])
+    out.push_byte(HEX[(u >> 4) & 15])
+    out.push_byte(HEX[u & 15])
+}
+
+pub fn dump_str(x: str, mut out: std.bytes.Bytes) {
+    out.push_byte('"')
+    let b: [u8] = x
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if c >= 0x20 && c <= 0x7e && c != '"' && c != '\\' {
+            i += 1
+            continue
+        }
+        out.push_bytes(b[start..i])
+        if c < 0x80 {
+            match c {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                8 => out.push_str("\\b"),
+                12 => out.push_str("\\f"),
+                _ => push_unit(mut out, c.to_u32()),
+            }
+            i += 1
+        } else {
+            let d = std.text.decode_char(x, i)
+            let cp: u32 = d.c
+            if cp >= 0x10000 {
+                push_unit(mut out, 0xd800 + ((cp - 0x10000) >> 10))
+                push_unit(mut out, 0xdc00 + ((cp - 0x10000) & 0x3ff))
+            } else {
+                push_unit(mut out, cp)
+            }
+            i += d.len
+        }
+        start = i
+    }
+    out.push_bytes(b[start..])
+    out.push_byte('"')
+}
+
+pub fn dump_colours(c: Map<str, str>, mut out: std.bytes.Bytes) {
+    out.push_byte('{')
+    let keys = c.keys_view()
+    let values = c.values_view()
+    for i in 0..keys.len() {
+        if i > 0 { out.push_str(", ") }
+        dump_str(keys[i], mut out)
+        out.push_str(": ")
+        dump_str(values[i], mut out)
+    }
+    out.push_byte('}')
+}
+
+/// A JSON object whose values are all strings.
+priv fn read_colours_object(mut p: std.json.Pull) -> Map<str, str> fails { std.json.Bad } {
+    let c: Map<str, str> = Map.with_capacity(136)
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        let key = std.json.key_str(k)?
+        c.insert(move key, p.read_str()?)
+    }
+    c
+}
+
+/// A cached scheme: one object of strings. `.None` when it is anything else.
+pub fn parse_colours(text: [u8]) -> Option<Map<str, str>> {
+    try {
+        let p = std.json.Pull.new(text)
+        let c = read_colours_object(mut p)?
+        if p.at_end() { .Some(move c) } else { .None }
+    } catch { std.json.Bad { .. } => .None }
+}

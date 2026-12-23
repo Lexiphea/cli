@@ -1,0 +1,222 @@
+/// Dynamic colour schemes from an image: the Material scheme for the image's best colour, plus
+/// terminal, Catppuccin-named and KDE colours harmonised to it.
+namespace caelestia
+
+/// The cached scheme for a thumbnail, generating it on a miss.
+pub fn colours_for(c_cache: str, thumb: Thumbnail, variant: str, flavour: str, mode: str) -> Map<str, str> needs { Work } fails { Stop } {
+    let hash = match thumb.hash {
+        .Some(h) => h.clone(),
+        .None => try { hash_file(thumb.path)? } catch {
+            std.os.Errno { code } if code == std.os.ENOENT => fail Stop.Missing,
+            std.os.Errno { code } => fail Stop.Fail { msg: "cannot generate colours for ${thumb.path}: ${errno_text(code)}" },
+        }
+    }
+    let base = "$c_cache/schemes/$hash"
+    let cache = "$base/$variant/$flavour/$mode.json"
+    let text = std.bytes.Bytes.new()
+    let _ = try std.os.read_file(cache, mut text)
+    if parse_colours(text) is .Some(c) { return c.clone() }
+
+    try {
+        let score = "$base/score.json"
+        let primary = match saved_score(score) {
+            .Some(rgb) => Hct.of(rgb),
+            .None => {
+                let best = match thumb.rgb {
+                    .Some(img) => best_colour(img.px),
+                    .None => best_colour(read_jpeg(thumb.path)?.px),
+                }
+                atomic_write(score, "${best.rgb + 0xff00_0000}")?
+                best
+            }
+        }
+        let colours = scheme_for(primary, variant, flavour, mode == "light")
+        let json = std.bytes.Bytes.new()
+        dump_colours(colours, mut json)
+        atomic_write(cache, json)?
+        colours
+    } catch {
+        std.os.Errno { code } => fail Stop.Fail { msg: "cannot generate colours for ${thumb.path}: ${errno_text(code)}" },
+        e => fail e,
+    }
+}
+
+/// The colour picked for this thumbnail before, as an opaque ARGB number.
+fn saved_score(path: str) -> Option<u32> needs { std.os.Libc } {
+    let text = read_opt(path)?
+    let n = (try std.num.parse_u64(text.trim())).ok()?
+    if n <= 0xffff_ffff { .Some((n & 0xff_ffff).to_u32()) } else { .None }
+}
+
+/// The image's most suitable source colour: common, near other common hues, and colourful.
+fn best_colour(px: [u8]) -> Hct {
+    let shares = quantize(px)
+    // Ties below go to the lower colour
+    shares.sort_by_key({ s => s.rgb })
+    let hcts: Vec<Hct> = []
+    let population: [u64; 360] = [0; 360]
+    let total: u64 = 0
+    for s in shares {
+        let c = Hct.of(s.rgb)
+        population[c.hue.to_u64()] += s.count.to_u64()
+        total += s.count.to_u64()
+        hcts.push(c)
+    }
+    // Each hue's share of the image, with its neighbours' from 14 below to 15 above
+    let excited: [f64; 360] = [0.0; 360]
+    for hue in 0..360u64 {
+        let share = population[hue].to_f64() / total.to_f64()
+        for i in 346..376u64 { excited[(hue + i) % 360] += share }
+    }
+    let scores: Vec<f64> = []
+    for c in hcts {
+        let near = excited[c.hue.round_ties_even().to_u64() % 360]
+        scores.push(near * 100.0 * 0.7 + (c.chroma - 48.0) * (if c.chroma < 48.0 { 0.1 } else { 0.3 }))
+    }
+    let order: Vec<u64> = []
+    for i in 0..hcts.len() { order.push(i) }
+    order.sort_by({ a, b => scores[b].cmp(scores[a]) })
+
+    // The best one that is colourful and light enough, asking for less each time. Nothing passes in an
+    // all-black image: take the top colour then.
+    let best = hcts[order[0]]
+    let found = false
+    for step in 0..21u64 {
+        let least = 20.0 - step.to_f64()
+        for i in order {
+            if !found && hcts[i].chroma > least && hcts[i].tone > least * 3.0 {
+                best = hcts[i]
+                found = true
+            }
+        }
+        if found { break }
+    }
+    fix_if_disliked(best)
+}
+
+/// Old names for the palette key colours, by index in `MATERIAL`.
+const ALIASES: [(str, u64); 5] = [
+    ("primary_paletteKeyColor", 53), ("secondary_paletteKeyColor", 54), ("tertiary_paletteKeyColor", 55),
+    ("neutral_paletteKeyColor", 56), ("neutral_variant_paletteKeyColor", 57),
+]
+
+// Terminal colours, then the Catppuccin names
+const FIXED: [str; 14] = [
+    "rosewater", "flamingo", "pink", "mauve", "red", "maroon", "peach", "yellow", "green", "teal", "sky", "sapphire", "blue", "lavender",
+]
+const LIGHT: [u32; 30] = [
+    0xFDF9F3, 0xFF6188, 0xA9DC76, 0xFC9867, 0xFFD866, 0xF47FD4, 0x78DCE8, 0x333034,
+    0x121212, 0xFF6188, 0xA9DC76, 0xFC9867, 0xFFD866, 0xF47FD4, 0x78DCE8, 0x333034,
+    0xdc8a78, 0xdd7878, 0xea76cb, 0x8839ef, 0xd20f39, 0xe64553, 0xfe640b, 0xdf8e1d, 0x40a02b, 0x179299, 0x04a5e5, 0x209fb5, 0x1e66f5, 0x7287fd,
+]
+const DARK: [u32; 30] = [
+    0x282828, 0xCC241D, 0x98971A, 0xD79921, 0x458588, 0xB16286, 0x689D6A, 0xA89984,
+    0x928374, 0xFB4934, 0xB8BB26, 0xFABD2F, 0x83A598, 0xD3869B, 0x8EC07C, 0xEBDBB2,
+    0xf5e0dc, 0xf2cdcd, 0xf5c2e7, 0xcba6f7, 0xf38ba8, 0xeba0ac, 0xfab387, 0xf9e2af, 0xa6e3a1, 0x94e2d5, 0x89dceb, 0x74c7ec, 0x89b4fa, 0xb4befe,
+]
+const KDE: [(str, u32); 5] = [("klink", 0x2980b9), ("kvisited", 0x9b59b6), ("knegative", 0xda4453), ("kneutral", 0xf67400), ("kpositive", 0x27ae60)]
+/// The first terminal colour's index, after the Material colours and their aliases
+const TERM0: u64 = 64
+
+fn lighten(c: Hct, amount: f64) -> Hct {
+    let by = (100.0 - c.tone) * amount
+    Hct.from(c.hue, c.chroma + by / 5.0, c.tone + by)
+}
+
+fn darken(c: Hct, amount: f64) -> Hct {
+    let by = c.tone * amount
+    Hct.from(c.hue, c.chroma - by / 5.0, c.tone - by)
+}
+
+fn greyscale(c: Hct, light: bool) -> Hct {
+    let g = if light { darken(c, 0.35) } else { lighten(c, 0.65) }
+    Hct.from(g.hue, 0.0, g.tone)
+}
+
+/// Turn a colour's hue up to 80% of the way to another's (at most 100 degrees) and scale its tone.
+fn harmonize(c: Hct, to: Hct, boost: f64) -> Hct {
+    let apart = 180.0 - ((c.hue - to.hue).abs() - 180.0).abs()
+    let turn = (apart * 0.8).min(100.0)
+    Hct.from(wrap(c.hue + (if wrap(to.hue - c.hue) <= 180.0 { turn } else { -turn })), c.chroma, c.tone * (1.0 + boost))
+}
+
+/// A scheme being built: names and colours in output order.
+struct Named { names: Vec<str>, colours: Vec<Hct> }
+
+fn Named.push(mut n: Named, name: str, c: Hct) {
+    n.names.push(name.clone())
+    n.colours.push(c)
+}
+
+fn less_chroma(c: Hct) -> Hct { Hct.from(c.hue, c.chroma - 15.0, c.tone) }
+
+fn scheme_for(source: Hct, variant: str, flavour: str, light: bool) -> Map<str, str> {
+    let mono = variant == "monochrome"
+    let hard = flavour == "hard"
+    let m = Material.new(source, Variant.of(variant), !light)
+    let n = Named { names: [], colours: [] }
+    for (name, role, pal) in MATERIAL { n.push(name, m.color(role, pal)) }
+    for (name, of) in ALIASES { n.push(name, n.colours[of]) }
+
+    let key = n.colours[53]
+    for i in 0..30u64 {
+        let c = Hct.of(if light { LIGHT[i] } else { DARK[i] })
+        let boost: f64 = if i < 8 { 0.35 } else if i < 16 || light { 0.2 } else { 0.05 }
+        let name = if i < 16 { "term$i" } else { FIXED[i - 16].clone() }
+        if light { boost = -boost }
+        n.push(name, if mono { greyscale(c, light) } else { harmonize(c, key, boost) })
+    }
+    let primary = n.colours[20]
+    let selection = n.colours[29]
+    for (name, rgb) in KDE {
+        let a = harmonize(Hct.of(rgb), primary, 0.1)
+        let b = harmonize(Hct.of(rgb), selection, 0.1)
+        n.push(name, if mono { greyscale(a, light) } else { a })
+        n.push("${name}Selection", if mono { greyscale(b, light) } else { b })
+    }
+
+    if variant == "neutral" {
+        // An alias and its new name are one object in the Python CLI, which takes 15 off it twice
+        for i in 0..n.colours.len() { n.colours[i] = less_chroma(n.colours[i]) }
+        for i in 0..5u64 {
+            n.colours[53 + i] = less_chroma(n.colours[53 + i])
+            n.colours[59 + i] = n.colours[53 + i]
+        }
+    }
+    if hard {
+        for i in 0..n.colours.len() {
+            if i == 0 || n.names[i].starts_with("surface") { n.colours[i] = soften(n.colours[i], 0.8, light) }
+        }
+        n.colours[TERM0] = soften(n.colours[TERM0], 0.9, light)
+    }
+
+    // Deprecated names
+    let surface = n.colours[2]
+    let outline = n.colours[13]
+    n.push("text", n.colours[1])
+    n.push("subtext1", n.colours[12])
+    n.push("subtext0", outline)
+    for (name, w) in [("overlay2", 0.86f64), ("overlay1", 0.71), ("overlay0", 0.57), ("surface2", 0.43), ("surface1", 0.29), ("surface0", 0.14)] {
+        let c = Hct.of(mix_rgb(surface.rgb, outline.rgb, w))
+        n.push(name, if hard { soften(c, 0.8, light) } else { c })
+    }
+    for (name, by) in [("base", 0.0f64), ("mantle", 0.03), ("crust", 0.05)] {
+        let c = if by == 0.0 { surface } else { darken(surface, by) }
+        n.push(name, if hard { soften(c, 0.9, light) } else { c })
+    }
+
+    let out: Map<str, str> = Map.with_capacity(136)
+    for i in 0..n.names.len() {
+        let rgb = n.colours[i].rgb
+        out.insert(n.names[i].clone(), hex([channel(rgb, 16), channel(rgb, 8), channel(rgb, 0)]))
+    }
+    let success: [str; 4] = if light { ["4F6354", "FFFFFF", "D1E8D5", "0C1F13"] } else { ["B5CCBA", "213528", "374B3E", "D1E9D6"] }
+    out.insert("success", success[0].clone())
+    out.insert("onSuccess", success[1].clone())
+    out.insert("successContainer", success[2].clone())
+    out.insert("onSuccessContainer", success[3].clone())
+    out
+}
+
+/// The hard flavour's surfaces: closer to white, or to black by `dark`.
+fn soften(c: Hct, dark: f64, light: bool) -> Hct { if light { lighten(c, 0.4) } else { darken(c, dark) } }
