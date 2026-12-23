@@ -53,11 +53,19 @@ const VC_Z: f64 = 1.909169568483652
 /// `(1.64 - 0.29^n)^0.73`
 const VC_T: f64 = 0.8834525670408592
 
-/// A channel's linear light, 0 to 100.
-pub fn linearized(c: u8) -> f64 {
-    let n = c.to_f64() / 255.0
-    if n <= 0.040449936 { n / 12.92 * 100.0 } else { ((n + 0.055) / 1.055).pow(2.4) * 100.0 }
+/// Each channel value's linear light, 0 to 100.
+const LINEAR: [f64; 256] = linear_table()
+
+fn linear_table() -> [f64; 256] {
+    let out: [f64; 256] = [0.0; 256]
+    for i in 0..256u64 {
+        let n = i.to_f64() / 255.0
+        out[i] = if n <= 0.040449936 { n / 12.92 * 100.0 } else { ((n + 0.055) / 1.055).pow(2.4) * 100.0 }
+    }
+    out
 }
+
+pub fn linearized(c: u8) -> f64 { LINEAR[c] }
 
 /// A channel, 0 to 255 but not rounded, from its linear light.
 fn true_delinearized(c: f64) -> f64 {
@@ -72,6 +80,21 @@ const LAB_E: f64 = 216.0 / 24389.0
 const LAB_KAPPA: f64 = 24389.0 / 27.0
 
 fn lab_f(t: f64) -> f64 { if t > LAB_E { t.cbrt() } else { fma(LAB_KAPPA, t, 16.0) / 116.0 } }
+
+/// `lab_f` of three values at once. The cube roots take the same steps as `std.f64.cbrt`, so that they
+/// round the same.
+@overflow(wrap)
+fn lab_f3(t: [f64; 4]) -> [f64; 4] {
+    let x = std.simd.f64x4.from_array(t)
+    let y = std.simd.f64x4.from_array([cbrt_seed(t[0]), cbrt_seed(t[1]), cbrt_seed(t[2]), 1.0])
+    let third = std.simd.f64x4.splat(0.333_333_333_333_333_3)
+    for _ in 0..4u64 { y = y + (x / (y * y) - y) * third }
+    let low = std.simd.f64x4.fma(std.simd.f64x4.splat(LAB_KAPPA), x, std.simd.f64x4.splat(16.0)) / std.simd.f64x4.splat(116.0)
+    std.simd.f64x4.to_array(std.simd.f64x4.select(x > std.simd.f64x4.splat(LAB_E), y, low))
+}
+
+@inline @overflow(wrap)
+fn cbrt_seed(x: f64) -> f64 { std.f64.from_bits(x.to_bits() / 3 + 0x2aa0_0000_0000_0000) }
 
 fn lab_invf(ft: f64) -> f64 {
     let ft3 = ft * ft * ft
@@ -96,10 +119,8 @@ pub struct Lab { pub l: f64, pub a: f64, pub b: f64 }
 
 pub fn Lab.from_linear(linear: [f64; 3]) -> Lab {
     let xyz = transform(linear, SRGB_TO_XYZ)
-    let fx = lab_f(xyz[0] / WHITE[0])
-    let fy = lab_f(xyz[1] / WHITE[1])
-    let fz = lab_f(xyz[2] / WHITE[2])
-    Lab { l: fma(116.0, fy, -16.0), a: 500.0 * (fx - fy), b: 200.0 * (fy - fz) }
+    let f = lab_f3([xyz[0] / WHITE[0], xyz[1] / WHITE[1], xyz[2] / WHITE[2], 1.0])
+    Lab { l: fma(116.0, f[1], -16.0), a: 500.0 * (f[0] - f[1]), b: 200.0 * (f[1] - f[2]) }
 }
 
 pub fn Lab.rgb(c: Lab) -> u32 {

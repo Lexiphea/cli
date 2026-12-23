@@ -2,10 +2,10 @@
 namespace caelestia
 
 /// Everything this program touches outside itself.
-pub bundle Sys = { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random, std.os.Libc, Posix }
+pub bundle Sys = { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.ProcSys, std.os.Libc, Posix }
 
 /// What a wallpaper preview needs. All of it can be shared between threads.
-pub bundle Work = { std.sys.Fs, std.sys.Process, std.os.Libc, Posix }
+pub bundle Work = { std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.os.Libc, Posix }
 
 /// Why a command stopped early.
 pub enum Stop {

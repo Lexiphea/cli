@@ -178,16 +178,14 @@ pub fn quantize(px: [u8]) -> Vec<Share> {
         let rgb = px[i * 3].to_u32() << 16 | px[i * 3 + 1].to_u32() << 8 | px[i * 3 + 2].to_u32()
         let _ = counts.update_or_insert(rgb, { => 1 }, { mut n => n += 1 })
     }
-    let linear: [f64; 256] = [0.0; 256]
-    for i in 0..256u64 { linear[i] = linearized(i.to_u8()) }
     let n = std.num.min(counts.len(), COLOURS)
     let points: Vec<Point> = Vec.with_capacity(counts.len())
     counts.for_each { rgb, count =>
-        points.push(Point { at: lab_of(rgb, linear), count, cluster: (points.len() % n).to_u32() })
+        points.push(Point { at: lab_of(rgb), count, cluster: (points.len() % n).to_u32() })
     }
 
     let centers: Vec<Lab> = []
-    for rgb in wu(counts) { centers.push(lab_of(rgb, linear)) }
+    for rgb in wu(counts) { centers.push(lab_of(rgb)) }
     if centers.len() < n {
         let taken: Vec<u64> = []
         let state: u64 = 0x42688 ^ 0x5DEECE66D
@@ -207,49 +205,177 @@ pub fn quantize(px: [u8]) -> Vec<Share> {
     out
 }
 
-fn lab_of(rgb: u32, linear: [f64]) -> Lab { Lab.from_linear([linear[channel(rgb, 16)], linear[channel(rgb, 8)], linear[channel(rgb, 0)]]) }
+fn lab_of(rgb: u32) -> Lab { Lab.from_linear(linear_of(rgb)) }
+
+/// The centers by component, with far away ones after the last.
+struct Centers { l: [f64; 128], a: [f64; 128], b: [f64; 128] }
+
+const FAR: f64 = 1.0e15
+
+fn Centers.of(from: [Lab]) -> Centers {
+    let c = Centers { l: [FAR; 128], a: [FAR; 128], b: [FAR; 128] }
+    for i in 0..from.len() {
+        c.l[i] = from[i].l
+        c.a[i] = from[i].a
+        c.b[i] = from[i].b
+    }
+    c
+}
+
+/// The distances from a point to the four centers from `j`.
+@inline
+fn Centers.apart(c: Centers, l: simd<f64, 4>, a: simd<f64, 4>, b: simd<f64, 4>, j: u64) -> simd<f64, 4> {
+    let dl = l - std.simd.f64x4.load_slice(c.l, j)
+    let da = a - std.simd.f64x4.load_slice(c.a, j)
+    let db = b - std.simd.f64x4.load_slice(c.b, j)
+    std.simd.f64x4.fma(db, db, std.simd.f64x4.fma(dl, dl, da * da))
+}
+
+/// The distances from one center to the others, leaving itself out.
+fn Centers.row(c: Centers, own: u64, mut row: [f64]) {
+    let l = std.simd.f64x4.splat(c.l[own])
+    let a = std.simd.f64x4.splat(c.a[own])
+    let b = std.simd.f64x4.splat(c.b[own])
+    let j: u64 = 0
+    while j < COLOURS {
+        std.simd.f64x4.store_slice(c.apart(l, a, b, j), mut row, j)
+        j += 4
+    }
+    row[own] = FAR * FAR
+}
+
+/// How many of the distances, a multiple of four, are under `limit`.
+@inline @overflow(wrap)
+fn under(row: [f64], limit: f64) -> u64 {
+    let limits = std.simd.f64x4.splat(limit)
+    let count: u32 = 0
+    let j: u64 = 0
+    while j < row.len() {
+        count += (std.simd.f64x4.load_slice(row, j) < limits).bitmask().popcount()
+        j += 4
+    }
+    count.to_u64()
+}
+
+/// Collect the distances under `cutoff`, in no order and padded to a multiple of four. Returns how many.
+@overflow(wrap)
+fn collect(row: [f64], cutoff: f64, mut out: [f64]) -> u64 {
+    let len: u64 = 0
+    let j: u64 = 0
+    while j < row.len() {
+        let mask = (std.simd.f64x4.load_slice(row, j) < std.simd.f64x4.splat(cutoff)).bitmask()
+        while mask != 0 {
+            out[len] = row[j + mask.trailing_zeros().to_u64()]
+            len += 1
+            mask = mask & (mask - 1)
+        }
+        j += 4
+    }
+    while len % 4 != 0 {
+        out[len] = FAR * FAR
+        len += 1
+    }
+    len
+}
 
 /// Weighted k-means, up to ten rounds. Returns each cluster's population.
+///
+/// The crate compares a point only with the first `k` centers, where `k` is how many entries of its
+/// center's row of distances are under four times its own. The row is sorted in place each round, so its
+/// diagonal, which isn't set again, holds whatever the last sort left there. Counting gives the same `k`
+/// without the sorts, and the diagonal only matters when center `k` would be the nearest.
+@overflow(wrap)
 fn refine(mut centers: Vec<Lab>, mut points: Vec<Point>) -> Vec<u32> {
     let n = centers.len()
-    let bounds: Vec<f64> = Vec.filled(n * n, 0.0)
-    let totals: Vec<u32> = Vec.filled(n, 0)
+    let totals: [u32; 128] = [0; 128]
+    let rows: Vec<f64> = Vec.filled(COLOURS * COLOURS, 0.0)
+    // Counting in a short list is quicker. A cutoff of three times what its points need on average keeps
+    // it short and nearly always enough. The first round looks at most centers, so it has none.
+    let close: Vec<f64> = Vec.filled(COLOURS * COLOURS, 0.0)
+    let lens: [u64; 128] = [0; 128]
+    let cutoffs: [f64; 128] = [0.0; 128]
+    let spread: [f64; 128] = [0.0; 128]
+    let sizes: [f64; 128] = [0.0; 128]
+    // The centers of every round
+    let past: Vec<Centers> = []
+    let first = std.simd.f64x4.from_array([0.0, 1.0, 2.0, 3.0])
+    let four = std.simd.f64x4.splat(4.0)
     for round in 0..10u64 {
-        // Each row holds the distances from one center, sorted. The entry on the diagonal is whatever
-        // the last round's sort left there, as in the crate.
+        let c = Centers.of(centers)
+        past.push(c.clone())
         for i in 0..n {
-            for j in i + 1..n {
-                let d = distance(centers[i], centers[j])
-                bounds[i * n + j] = d
-                bounds[j * n + i] = d
+            let at = i * COLOURS
+            c.row(i, mut rows[at..at + COLOURS])
+            if round > 0 {
+                cutoffs[i] = 12.0 * spread[i] / sizes[i].max(1.0)
+                lens[i] = collect(rows[at..at + COLOURS], cutoffs[i], mut close[at..at + COLOURS])
             }
         }
-        std.slice.chunks_mut_each(mut bounds, n) { _, mut row => row.sort_f64() }
+        spread = [0.0; 128]
+        sizes = [0.0; 128]
+        totals = [0; 128]
         let moved = false
-        let sums: Vec<Lab> = Vec.filled(n, Lab { l: 0.0, a: 0.0, b: 0.0 })
-        for i in 0..n { totals[i] = 0 }
+        let sums: [Lab; 128] = [Lab { l: 0.0, a: 0.0, b: 0.0 }; 128]
         for k in 0..points.len() {
             let p = points[k]
-            let best = distance(p.at, centers[p.cluster])
+            let own = p.cluster.to_u64() & 127
+            let best = distance(p.at, Lab { l: c.l[own], a: c.a[own], b: c.b[own] })
             let limit = 4.0 * best
-            let row = p.cluster.to_u64() * n
-            for j in 0..n {
-                // The rest of the row fails this too
-                if bounds[row + j] >= limit { break }
-                let d = distance(p.at, centers[j])
-                if d < best {
-                    best = d
-                    p.cluster = j.to_u32()
-                    moved = true
-                }
+            let row = own * COLOURS
+            let count = if limit <= cutoffs[own] { under(close[row..row + lens[own]], limit) } else { under(rows[row..row + COLOURS], limit) }
+            // The first eight cover most points. A lane from `count` on never wins, and ties go to the
+            // lowest index.
+            let l = std.simd.f64x4.splat(p.at.l)
+            let a = std.simd.f64x4.splat(p.at.a)
+            let b = std.simd.f64x4.splat(p.at.b)
+            let start = std.simd.f64x4.splat(best)
+            let last = std.simd.f64x4.splat(count.to_f64())
+            let least = start
+            let index = first
+            let ids = first
+            let j: u64 = 0
+            while true {
+                let d = std.simd.f64x4.select(ids < last, c.apart(l, a, b, j), start)
+                let closer = d < least
+                least = std.simd.f64x4.select(closer, d, least)
+                index = std.simd.f64x4.select(closer, ids, index)
+                ids = ids + four
+                j += 4
+                if j >= 8 && j >= count { break }
             }
-            points[k].cluster = p.cluster
+            let at = own
+            if (least < start).bitmask() != 0 {
+                let ds = std.simd.f64x4.to_array(least)
+                let js = std.simd.f64x4.to_array(index)
+                let to = 0.0
+                for i in 0..4u64 {
+                    if ds[i] < best || (ds[i] == best && at != own && js[i] < to) {
+                        best = ds[i]
+                        to = js[i]
+                        at = COLOURS
+                    }
+                }
+                at = to.to_u64() & 127
+            }
+            // The diagonal may let it look at one more
+            let more = count & 127
+            let d = distance(p.at, Lab { l: c.l[more], a: c.a[more], b: c.b[more] })
+            if d < best && count < n && diagonal_under(past, own, limit) {
+                best = d
+                at = count
+            }
+            if at != own {
+                points[k].cluster = at.to_u32()
+                moved = true
+            }
+            spread[at] += best
+            sizes[at] += 1.0
             // Added up in pixel order, so that the sums round as the crate's do
             let w = p.count.to_f64()
-            sums[p.cluster].l += p.at.l * w
-            sums[p.cluster].a += p.at.a * w
-            sums[p.cluster].b += p.at.b * w
-            totals[p.cluster] += p.count
+            sums[at].l += p.at.l * w
+            sums[at].a += p.at.a * w
+            sums[at].b += p.at.b * w
+            totals[at] += p.count
         }
         if !moved && round > 0 { break }
         for i in 0..n {
@@ -257,5 +383,19 @@ fn refine(mut centers: Vec<Lab>, mut points: Vec<Point>) -> Vec<u32> {
             centers[i] = Lab { l: sums[i].l / w, a: sums[i].a / w, b: sums[i].b / w }
         }
     }
-    totals
+    totals[..].to_vec()
+}
+
+/// Is what earlier sorts left on a row's diagonal under `limit`? Each sort left the row's entry number
+/// `own`, which is under it when more than `own` entries are, the diagonal before that among them.
+fn diagonal_under(past: Vec<Centers>, own: u64, limit: f64) -> bool {
+    let round = past.len() - 1
+    let row: [f64; 128] = [0.0; 128]
+    while round > 0 {
+        round -= 1
+        past[round].row(own, mut row)
+        let count = under(row, limit)
+        if count != own { return count > own }
+    }
+    limit > 0.0
 }

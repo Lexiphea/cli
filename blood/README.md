@@ -2,7 +2,8 @@
 
 An experimental port of `../rs` to [Blood](https://blood-lang.org) 0.0.19. One machine runs it as a trial.
 
-    blood pkg lock && blood build -o target/caelestia   # finds ../src/caelestia/data from its own path
+    blood pkg lock
+    BLOOD_CC=$PWD/static-cc blood build -o target/caelestia   # finds ../src/caelestia/data from its own path
     blood test
     ./parity.sh; ./parity.sh -c                         # same output, files and commands as rs? -c: empty caches
     RS_BIN=$PWD/target/caelestia ../rs/test.sh

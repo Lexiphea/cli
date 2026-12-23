@@ -1,0 +1,87 @@
+namespace caelestia
+
+/// `refine` as the crate does it: sort each row, then stop at the first distance that is too far.
+fn refine_plainly(mut centers: Vec<Lab>, mut points: Vec<Point>) -> Vec<u32> {
+    let n = centers.len()
+    let bounds: Vec<f64> = Vec.filled(n * n, 0.0)
+    let totals: Vec<u32> = Vec.filled(n, 0)
+    for round in 0..10u64 {
+        // Each row holds the distances from one center, sorted. The entry on the diagonal is whatever
+        // the last round's sort left there, as in the crate.
+        for i in 0..n {
+            for j in i + 1..n {
+                let d = distance(centers[i], centers[j])
+                bounds[i * n + j] = d
+                bounds[j * n + i] = d
+            }
+        }
+        std.slice.chunks_mut_each(mut bounds, n) { _, mut row => row.sort_f64() }
+        let moved = false
+        let sums: Vec<Lab> = Vec.filled(n, Lab { l: 0.0, a: 0.0, b: 0.0 })
+        for i in 0..n { totals[i] = 0 }
+        for k in 0..points.len() {
+            let p = points[k]
+            let best = distance(p.at, centers[p.cluster])
+            let limit = 4.0 * best
+            let row = p.cluster.to_u64() * n
+            for j in 0..n {
+                // The rest of the row fails this too
+                if bounds[row + j] >= limit { break }
+                let d = distance(p.at, centers[j])
+                if d < best {
+                    best = d
+                    p.cluster = j.to_u32()
+                    moved = true
+                }
+            }
+            points[k].cluster = p.cluster
+            // Added up in pixel order, so that the sums round as the crate's do
+            let w = p.count.to_f64()
+            sums[p.cluster].l += p.at.l * w
+            sums[p.cluster].a += p.at.a * w
+            sums[p.cluster].b += p.at.b * w
+            totals[p.cluster] += p.count
+        }
+        if !moved && round > 0 { break }
+        for i in 0..n {
+            let w = std.num.max(totals[i], 1).to_f64()
+            centers[i] = Lab { l: sums[i].l / w, a: sums[i].a / w, b: sums[i].b / w }
+        }
+    }
+    totals
+}
+
+/// Refine both ways and compare the centers, clusters and populations bit for bit.
+fn agree(centers: Vec<Lab>, points: Vec<Point>) -> bool {
+    let c1 = centers.clone()
+    let p1 = points.clone()
+    let c2 = centers.clone()
+    let p2 = points.clone()
+    let t1 = refine_plainly(mut c1, mut p1)
+    let t2 = refine(mut c2, mut p2)
+    for i in 0..c1.len() {
+        if c1[i].l.to_bits() != c2[i].l.to_bits() || c1[i].a.to_bits() != c2[i].a.to_bits() || c1[i].b.to_bits() != c2[i].b.to_bits() || t1[i] != t2[i] { return false }
+    }
+    for i in 0..p1.len() { if p1[i].cluster != p2[i].cluster { return false } }
+    true
+}
+
+test "the quick k-means gives what the plain one does" {
+    let state: u64 = 7
+    // Few levels per channel make equal centers and equal distances common
+    for levels in [2u64, 3, 5, 17, 256] {
+        for n in [1u64, 2, 3, 7, 8, 9, 31, 127, 128] {
+            for size in [n, n + 1, 4 * n, 3000] {
+                let points: Vec<Point> = []
+                for k in 0..size {
+                    let rgb: u32 = 0
+                    for _ in 0..3u64 { rgb = rgb << 8 | (next_index(mut state, levels) * 255 / (levels - 1)).to_u32() }
+                    points.push(Point { at: lab_of(rgb), count: next_index(mut state, 50).to_u32() + 1, cluster: (k % n).to_u32() })
+                }
+                let centers: Vec<Lab> = []
+                for _ in 0..n { centers.push(points[next_index(mut state, size)].at) }
+                assert agree(centers, points)
+            }
+        }
+    }
+}

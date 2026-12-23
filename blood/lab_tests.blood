@@ -1,0 +1,14 @@
+namespace caelestia
+
+test "three cube roots at once round like one" {
+    for i in 1..200000u64 {
+        let t = i.to_f64() / 199999.0
+        let f = lab_f3([t, t * 0.37, 1.0 - t * 0.5, 1.0])
+        assert f[0] == lab_f(t) && f[1] == lab_f(t * 0.37) && f[2] == lab_f(1.0 - t * 0.5)
+    }
+    for i in 0..256u64 {
+        let n = (i.to_f64() / 255.0).black_box()
+        let want = if n <= 0.040449936 { n / 12.92 * 100.0 } else { ((n + 0.055) / 1.055).pow(2.4) * 100.0 }
+        assert linearized(i.to_u8()).to_bits() == want.to_bits()
+    }
+}
