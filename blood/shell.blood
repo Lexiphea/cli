@@ -1,4 +1,4 @@
-/// `caelestia shell`: start, stop or message the Quickshell config.
+/// `caelestia shell`: start, stop or message the Quickshell config, or the Rust shell when its branch is checked out.
 namespace caelestia
 
 fn cannot_run(e: std.os.Errno) -> Stop { Stop.Fail { msg: "cannot run qs: ${errno_text(e.code)}" } }
@@ -9,17 +9,45 @@ fn qs(args: [str]) -> Vec<str> {
     argv
 }
 
-/// Replace this process with `qs -c caelestia <args>`.
-fn exec_qs(args: [str]) needs { Sys, std.sys.ProcSys } fails { Stop } {
+/// Replace this process with `argv`.
+fn exec_program(argv: Vec<str>) needs { Sys, std.sys.ProcSys } fails { Stop } {
+    let name = argv[0]
     let code: i32 = try {
-        let .Some(path) = which("qs") else { fail std.os.Errno { code: std.os.ENOENT } }
-        std.sys.exec_replace(path, qs(args), std.sys.Env.snapshot())?
+        let .Some(path) = (if name.starts_with("/") { Option.Some(name.clone()) } else { which(name) }) else { fail std.os.Errno { code: std.os.ENOENT } }
+        std.sys.exec_replace(path, argv, std.sys.Env.snapshot())?
         0
     } catch { std.os.Errno { code } => code }
-    fail cannot_run(std.os.Errno { code })
+    fail Stop.Fail { msg: "cannot run $name: ${errno_text(code)}" }
+}
+
+/// Replace this process with `qs -c caelestia <args>`.
+fn exec_qs(args: [str]) needs { Sys, std.sys.ProcSys } fails { Stop } { exec_program(qs(args))? }
+
+/// The Rust shell's binary, if its branch is checked out. caelestia-shell.service picks the shell the same way.
+fn rust_shell(p: Paths) -> Option<str> needs { Sys } {
+    let live = "${p.config}/quickshell/caelestia"
+    let bin = "$live/build/rust/release/caelestia-rs"
+    if is_file("$live/rs/Cargo.toml") && path_mode(bin) & 0o111 != 0 { .Some(bin) } else { .None }
+}
+
+fn rust_command(move bin: str, o: Opts) -> Vec<str> {
+    let unit = "caelestia-shell.service"
+    if o.has("show") { return [bin, "--plain", "show"] }
+    if o.has("log") { return ["journalctl", "--user", "-b", "-o", "cat", "-u", unit] }
+    if o.has("kill") { return [bin, "quit"] }
+    if o.has("restart") { return ["systemctl", "--user", "restart", unit] }
+    if o.rest.len() > 0 {
+        let argv: Vec<str> = [bin, "--plain"]
+        argv.append_cloned(o.rest)
+        return argv
+    }
+    if o.has("daemon") { return ["systemctl", "--user", "start", unit] }
+    [bin]
 }
 
 pub fn run_shell(mut c: Ctx, o: Opts) needs { Sys, std.sys.ProcSys } fails { Stop } {
+    // Quickshell still runs while the Rust shell builds after a switch
+    if rust_shell(c.p) is .Some(bin) && ipc_socket(c.p) is .None { exec_program(rust_command(move bin, o))? }
     // The shell logs a warning for every wallpaper thumbnail it hasn't cached yet
     let noise = "Cannot open: file://${c.p.c_cache}/imagecache/"
     let rules: Vec<str> = if o.has("log-rules") { [o.value("log-rules")] } else { [] }

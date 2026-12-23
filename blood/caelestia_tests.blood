@@ -104,3 +104,16 @@ test "arguments" {
     let r: Option<Opts> = try parse_args(missing, specs, false)
     assert r is .None
 }
+
+fn for_rust(words: [str]) -> str {
+    let flags: Vec<Spec> = [flag('r', "restart"), flag('s', "show"), flag('k', "kill")]
+    let .Ok(o) = try parse_args(words, flags, true) else { return "error" }
+    std.text.join(rust_command("/rs", o), " ")
+}
+
+test "commands for the Rust shell" {
+    assert for_rust(["lock", "isLocked"]) == "/rs --plain lock isLocked"
+    assert for_rust(["-s"]) == "/rs --plain show"
+    assert for_rust(["-k"]) == "/rs quit"
+    assert for_rust([]) == "/rs"
+}
