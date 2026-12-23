@@ -101,7 +101,8 @@ fn instance_pids() -> Result<Vec<u64>, Stop> {
     }
     let list: Vec<Value> =
         serde_json::from_str(&out).map_err(|_| fail(format!("failed to parse shell instance list: {out}")))?;
-    Ok(list.iter().filter_map(|i| i["pid"].as_u64()).collect())
+    // Killing PID 0 would kill our own process group
+    Ok(list.iter().filter_map(|i| i["pid"].as_u64()).filter(|&pid| pid != 0).collect())
 }
 
 fn wait_for_exit(pids: &[u64], timeout: Duration) -> Result<bool, Stop> {
