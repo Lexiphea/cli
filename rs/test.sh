@@ -189,6 +189,19 @@ check "wallpaper -h prints help" eval 'exit_is 0 && stdout_has "usage: caelestia
 run --version
 check "--version" eval 'exit_is 0 && stdout_has "^caelestia-cli 1"'
 
+# In a private PID namespace, as a regression would kill the CLI's whole process group
+stop_pid_zero() {
+    sandbox_run timeout -k 1 5 unshare --pid --fork --kill-child --mount-proc bash -eu -s -- "$RS_BIN" <<'TEST'
+cat > "$TMPDIR/qs" <<'SH'
+#!/bin/sh
+echo '[{"pid": 0}]'
+SH
+chmod +x "$TMPDIR/qs"
+PATH="$TMPDIR:$PATH" setsid --wait "$1" shell -k
+TEST
+}
+check "shell -k ignores PID 0" stop_pid_zero
+
 # A private PID namespace keeps the recorder lookup away from real processes.
 record_start() {
     sandbox_run timeout -k 1 5 unshare --pid --fork --kill-child --mount-proc bash -eu -s -- "$RS_BIN" <<'TEST'

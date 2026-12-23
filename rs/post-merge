@@ -6,5 +6,5 @@ git diff --quiet ORIG_HEAD HEAD -- caelestia-cli && exit 0
 git submodule update --init caelestia-cli || exit 0
 echo "caelestia-cli changed, rebuilding the caelestia binary..."
 # From rs/, so Cargo reads rs/.cargo/config.toml
-(cd caelestia-cli/rs && cargo build --release --quiet) ||
+(cd caelestia-cli/rs && cargo --quiet static) ||
     echo "caelestia: build failed, the previous binary is still in place" >&2
