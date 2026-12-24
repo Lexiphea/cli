@@ -4,7 +4,7 @@ Run `blood check` and `blood test` after edits (both auto-sync disk).
 
 ## This package
 
-- Code is in `src/`, schemes and app templates in `data/`, setup and test commands in `README.md`.
+- Code is in `src/`, schemes and app templates in `src/data/`, setup and test commands in `README.md`.
 - Output, exit codes, error text and cache files are used by the shells and by caches on disk, and a
   thumbnail's bytes name its scheme cache. Don't change them by accident.
 - `target/caelestia` is the live binary (`~/.local/bin/caelestia` links to it) and `./build` replaces it.

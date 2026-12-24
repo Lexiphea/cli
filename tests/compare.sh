@@ -3,7 +3,7 @@
 # stdout, stderr, the exit code, every file left behind and every external command run.
 #
 # Usage: OLD=<earlier binary> tests/compare.sh [-c] [case-name-pattern]     -c starts with empty caches
-# A binary reads its colour data from ../data, so keep the earlier one in target/ or in its own checkout.
+# A binary reads its colour data from ../src/data, so keep the earlier one in target/ or in its own checkout.
 # Cases are spread over $JOBS shards (default 6), each with a private mount over the sandbox root.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)

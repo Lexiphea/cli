@@ -27,7 +27,7 @@ ln -s "$PWD/target/caelestia" ~/.local/bin/caelestia
 sudo cp completions/caelestia.fish /usr/share/fish/vendor_completions.d/caelestia.fish
 ```
 
-The binary reads its colour schemes and templates from `data` in this checkout, so keep it where it was built.
+The binary reads its colour schemes and templates from `src/data` in this checkout, so keep it where it was built.
 In the dotfiles, `setup-dotfiles.sh` does all of this, and its git hook rebuilds the binary after pulls
 that move this submodule.
 

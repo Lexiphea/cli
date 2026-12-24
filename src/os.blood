@@ -90,7 +90,7 @@ pub fn Paths.from_env() -> Paths needs { std.sys.Env, std.sys.Process } {
         c_config: "$config/caelestia",
         c_state: "$state/caelestia",
         c_cache: "$cache/caelestia",
-        cli_data: "$root/data",
+        cli_data: "$root/src/data",
         home,
         config,
         data,
