@@ -11,7 +11,7 @@ conf=$T/config
 dropins=$conf/systemd/user/caelestia-shell.service.d
 unit=$dropins/60-quickshell.conf
 live=$conf/quickshell/caelestia
-rs=$T/home/.local/bin/bygones-shell
+rs=$T/bin/bygones-shell
 
 stub() { mkdir -p "${1%/*}"; { printf '#!/bin/bash\nT=%q\n' "$T"; cat; } > "$1"; chmod +x "$1"; }
 fresh() { # a desktop on the Rust shell, with both installed
@@ -106,7 +106,7 @@ for shell in rust qs; do
     refused "on $shell, no hyprctl" "*cannot tell whether the screen is locked*" toggle
 done
 rm "$rs"
-refused "no Rust shell" "*the Rust shell is not installed*$rs" toggle
+refused "no Rust shell" "*the Rust shell is not installed*bygones-shell*" toggle
 for part in shell.qml build/qml/Caelestia/qmldir build/lib; do
     fresh
     rm -r "${live:?}/$part"

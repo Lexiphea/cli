@@ -26,7 +26,7 @@ fn exec_qs(args: [str]) needs { Sys, std.sys.ProcSys } fails { Stop } { exec_pro
 
 const SHELL_UNIT: str = "caelestia-shell.service"
 
-fn rust_binary(p: Paths) -> str { "${p.home}/.local/bin/bygones-shell" }
+const RUST_SHELL: str = "bygones-shell"
 
 /// Makes the service run Quickshell instead of the Rust shell. `bygones toggle` adds and removes it, and its
 /// presence is what tells every command which shell was chosen.
@@ -46,8 +46,7 @@ fn is_program(path: str) -> bool needs { Sys } { is_file(path) && path_mode(path
 
 /// The Rust shell's binary, if it is installed and `bygones toggle` has not chosen Quickshell.
 fn rust_shell(p: Paths) -> Option<str> needs { Sys } {
-    let bin = rust_binary(p)
-    if is_program(bin) && !exists(quickshell_unit(p)) { .Some(bin) } else { .None }
+    if exists(quickshell_unit(p)) { .None } else { which(RUST_SHELL) }
 }
 
 fn shell_name(rust: bool) -> str { if rust { "the Rust shell" } else { "Quickshell" } }
@@ -55,8 +54,7 @@ fn shell_name(rust: bool) -> str { if rust { "the Rust shell" } else { "Quickshe
 /// Fail unless everything the service needs to run this shell is there.
 fn check_installed(p: Paths, rust: bool) needs { Sys } fails { Stop } {
     if rust {
-        let bin = rust_binary(p)
-        if !is_program(bin) { fail Stop.Fail { msg: "the Rust shell is not installed: there is no $bin" } }
+        if which(RUST_SHELL) is .None { fail Stop.Fail { msg: "the Rust shell is not installed: there is no $RUST_SHELL in PATH" } }
         return
     }
     if !is_program(QUICKSHELL) { fail Stop.Fail { msg: "Quickshell is not installed: there is no $QUICKSHELL" } }
@@ -85,8 +83,8 @@ fn systemctl(args: [str]) needs { Sys } fails { Stop } {
 }
 
 /// Wait until the shell answers: systemd counts one that crashes right away as started.
-fn wait_for_answer(p: Paths, rust: bool) needs { Sys } fails { Stop } {
-    let ask: Vec<str> = if rust { [rust_binary(p), "--plain", "show"] } else { qs(["ipc", "show"]) }
+fn wait_for_answer(rust: bool) needs { Sys } fails { Stop } {
+    let ask: Vec<str> = if rust { [RUST_SHELL, "--plain", "show"] } else { qs(["ipc", "show"]) }
     let end = std.sys.Clock.now() + 10 * 1_000_000_000
     while std.sys.Clock.now() < end {
         if (try run_status(ask, Spawn { stdout: .Null, stderr: .Null })) is .Ok(exit) && succeeded(exit) { return }
@@ -105,7 +103,7 @@ fn choose_shell(p: Paths, rust: bool) needs { Sys } fails { Stop } {
     // A shell that kept crashing would otherwise not be started again
     let _ = try run_status(["systemctl", "--user", "reset-failed", SHELL_UNIT], Spawn { stderr: .Null })
     systemctl(["restart", SHELL_UNIT])?
-    wait_for_answer(p, rust)?
+    wait_for_answer(rust)?
 }
 
 /// Swap the Rust shell for the Quickshell version, or back.
