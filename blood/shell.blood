@@ -26,7 +26,7 @@ fn exec_qs(args: [str]) needs { Sys, std.sys.ProcSys } fails { Stop } { exec_pro
 
 const SHELL_UNIT: str = "caelestia-shell.service"
 
-fn rust_binary(p: Paths) -> str { "${p.home}/.local/bin/caelestia-rs" }
+fn rust_binary(p: Paths) -> str { "${p.home}/.local/bin/bygones-shell" }
 
 /// Makes the service run Quickshell instead of the Rust shell. `caelestia toggle` adds and removes it, and its
 /// presence is what tells every command which shell was chosen.

@@ -16,7 +16,7 @@ first packet of an H.264 MP4 that is still to be hashed. `parity.sh` should show
 support, or that is damaged, to the `image` package.
 
 The main help says "Powered by Blood", and `caelestia toggle` switches between the Rust shell
-(`~/.local/bin/caelestia-rs`) and Quickshell. `rs` has neither, so `parity.sh` ignores them.
+(`~/.local/bin/bygones-shell`) and Quickshell. `rs` has neither, so `parity.sh` ignores them.
 The choice is a drop-in for `caelestia-shell.service`, `60-quickshell.conf`: there means Quickshell.
 
 `hct`, `material` and `quantize` are ported from the material-colors crate (`material-colors.LICENSE`).
