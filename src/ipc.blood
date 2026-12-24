@@ -1,0 +1,187 @@
+/// Fast path for Quickshell 0.3's local QDataStream protocol (ipccommand.hpp, io/ipccomm.cpp and
+/// core/instanceinfo.cpp). `.None` leaves other layouts and ambiguous selections to qs. Only the
+/// metadata query is safe to retry.
+namespace bygones
+
+const QUERY: u8 = 2
+const CALL: u8 = 3
+const TARGET_LIST: u8 = 4
+const COMPLETED: u8 = 5
+const FUNCTION: u8 = 6
+const MAX_REPLY: u64 = 16 * 1024 * 1024
+
+fn put_number(mut buf: Vec<u8>, n: u64) {
+    for shift in [24u64, 16, 8, 0] { buf.push((n >> shift & 255).to_u8()) }
+}
+
+/// Qt stores the byte length followed by UTF-16BE code units.
+fn put_string(mut buf: Vec<u8>, s: str) {
+    let units = std.utf16.utf8_to_utf16(s)
+    put_number(mut buf, units.len() * 2)
+    for u in units {
+        buf.push((u >> 8).to_u8())
+        buf.push((u & 255).to_u8())
+    }
+}
+
+/// A position in a reply.
+struct Reader { data: Vec<u8>, at: u64 }
+
+fn Reader.skip(mut r: Reader, n: u64) -> Option<u64> {
+    if n > r.data.len() - r.at { return .None }
+    let at = r.at
+    r.at += n
+    .Some(at)
+}
+
+fn Reader.byte(mut r: Reader) -> Option<u8> { .Some(r.data[r.skip(1)?]) }
+
+fn Reader.number(mut r: Reader) -> Option<u64> { .Some(be(r.data, r.skip(4)?, 4)) }
+
+/// A null string has length 0xffffffff and prints the same as an empty one.
+fn Reader.string(mut r: Reader) -> Option<str> {
+    let n = r.number()?
+    if n == 0xffffffff { return .Some("") }
+    if n % 2 != 0 { return .None }
+    let at = r.skip(n)?
+    let units: Vec<u16> = Vec.with_capacity(n / 2)
+    for i in 0..n / 2 { units.push(be(r.data, at + i * 2, 2).to_u16()) }
+    (try std.sys.utf16_to_utf8(units)).ok()
+}
+
+fn Reader.done(r: Reader) -> bool { r.at == r.data.len() }
+
+/// Does an instance's lock file describe this config and display?
+fn matches_instance(move data: Vec<u8>, config: str, pid: u64, display: str) -> Option<bool> {
+    let r = Reader { data, at: 0 }
+    let _ = r.string()? // instance id
+    let path = r.string()?
+    let _ = r.string()? // shell id
+    let _ = r.string()? // application id
+    // Local QDateTime: Julian day, milliseconds since midnight, Qt::LocalTime
+    let time = r.skip(13)?
+    if r.data[time + 12] != 0 || r.number()? != pid { return .None }
+    let connection = r.string()?
+    if r.done() { .Some(path == config && connection == display) } else { .None }
+}
+
+/// The socket of the one running shell.
+fn ipc_socket(p: Paths) -> Option<str> needs { Sys } {
+    let base = "${p.config}/quickshell"
+    let config = "$base/caelestia/shell.qml"
+    if !is_file(config) || is_file("$base/shell.qml") || is_file("$base/manifest.conf") { return .None }
+    if std.sys.Env.var("QS_CONFIG_PATH") is .Some(_) || std.sys.Env.var("QS_MANIFEST") is .Some(_) { return .None }
+    let wayland = std.sys.Env.var("WAYLAND_DISPLAY")?
+    if wayland == "" { return .None }
+    let qs = canonical(which("qs")?)?
+    let runtime = "${std.sys.Env.var("XDG_RUNTIME_DIR")?}/quickshell/by-pid"
+    let found: Option<str> = .None
+    for e in (try std.os.list_dir(runtime)).ok()? {
+        let pid = (try std.num.parse_u32(e.name)).ok()?
+        // Quickshell keeps dead instances for log inspection
+        let .Ok(exe) = try std.sys.Fs.read_link("/proc/${pid}/exe") else { continue }
+        // Resolve the by-pid symlink once so a PID reused between the query and the call cannot redirect
+        // the call to a different instance
+        let dir = canonical("$runtime/${e.name}")?
+        let lock = (try read_bytes("$dir/instance.lock")).ok()?
+        if matches_instance(lock.into_vec(), config, pid.to_u64(), "wayland/$wayland")? {
+            if exe != qs || found is .Some(_) { return .None }
+            found = .Some("$dir/ipc.sock")
+        }
+    }
+    found
+}
+
+fn ipc_request(tag: u8, target: str, name: str) -> Vec<u8> {
+    let buf: Vec<u8> = [tag]
+    put_string(mut buf, target)
+    put_string(mut buf, name)
+    buf
+}
+
+/// Send a request and read until Quickshell closes the connection. `wait_ms` limits each read, -1 doesn't.
+fn exchange(path: str, request: [u8], wait_ms: i32) -> Vec<u8> needs { std.os.Libc } fails { std.os.Errno, Stop } {
+    let fd = std.os.unix_connect(path)?
+    defer std.os.close_quiet(move fd)
+    finish_exchange(fd, request, wait_ms)?
+}
+
+fn finish_exchange(fd: std.os.Fd, request: [u8], wait_ms: i32) -> Vec<u8> needs { std.os.Libc } fails { std.os.Errno, Stop } {
+    std.os.send_all(fd, request)?
+    let reply = std.bytes.Bytes.new()
+    while true {
+        if wait_ms >= 0 && std.os.term_poll(fd.borrow().raw_fd(), 1, wait_ms) == 0 { fail std.os.Errno { code: std.os.EAGAIN } }
+        if reply.read_from_fd(fd, 8192)? == 0 { break }
+        if reply.len() > MAX_REPLY { fail Stop.Fail { msg: "shell reply exceeds 16 MiB" } }
+    }
+    reply.into_vec()
+}
+
+fn ipc_query(path: str, target: str, name: str) -> Option<Vec<u8>> needs { std.os.Libc } {
+    let reply: Option<Vec<u8>> = try exchange(path, ipc_request(QUERY, target, name), 1000)
+    reply
+}
+
+/// What a completed call returned: `.Some(.None)` for void, `.None` when it isn't a completion.
+fn completed(move reply: Vec<u8>) -> Option<Option<str>> {
+    let r = Reader { data: reply, at: 0 }
+    if r.byte()? != COMPLETED { return .None }
+    let void = r.byte()?
+    let value = r.string()?
+    if void > 1 || !r.done() { return .None }
+    .Some(if void == 1 { .None } else { .Some(value) })
+}
+
+struct Function { name: str, ret: str, params: Vec<(str, str)> }
+
+fn Reader.function(mut r: Reader) -> Option<Function> {
+    let name = r.string()?
+    let ret = r.string()?
+    let params: Vec<(str, str)> = []
+    for _ in 0..r.number()? {
+        let param = r.string()?
+        params.push((param, r.string()?))
+    }
+    .Some(Function { name, ret, params })
+}
+
+/// Call a function and return what it printed. `.None` means no call was sent: the function is probed
+/// first to verify the protocol, and argument conversion and diagnostics are left to qs.
+fn ipc_call(path: str, message: Vec<str>) -> Option<Option<str>> needs { std.os.Libc } fails { std.os.Errno, Stop } {
+    let target = message[0]
+    let name = message[1]
+    let argc = message.len() - 2
+    let .Some(definition) = ipc_query(path, target, name) else { return .None }
+    let r = Reader { data: definition, at: 0 }
+    if (r.byte() ?? 0) != FUNCTION { return .None }
+    let .Some(f) = r.function() else { return .None }
+    if !r.done() || f.name != name || f.params.len() != argc || f.params.any({ p => p.1 != "string" }) { return .None }
+    let buf = ipc_request(CALL, target, name)
+    put_number(mut buf, argc)
+    for a in message.view_of()[2..] { put_string(mut buf, a) }
+    // Unlike below, nothing was sent if this can't connect
+    let .Ok(fd) = try std.os.unix_connect(path) else { return .None }
+    defer std.os.close_quiet(move fd)
+    // A toggle may already have taken effect even if the reply is lost
+    let .Some(value) = completed(finish_exchange(fd, buf, -1)?) else { fail Stop.Fail { msg: "invalid call response" } }
+    .Some(value)
+}
+
+/// The targets and their functions, as `qs ipc show` prints them.
+fn format_targets(move reply: Vec<u8>) -> Option<str> {
+    let r = Reader { data: reply, at: 0 }
+    if r.byte()? != TARGET_LIST { return .None }
+    let lines: Vec<str> = []
+    for _ in 0..r.number()? {
+        lines.push("target ${r.string()?}")
+        for _ in 0..r.number()? {
+            let f = r.function()?
+            let params: Vec<str> = []
+            for (name, ty) in f.params { params.push("$name: $ty") }
+            lines.push("  function ${f.name}(${std.text.join(params, ", ")}): ${f.ret}")
+        }
+        // Caelestia exposes functions only. Let qs format any properties or signals.
+        if r.number()? != 0 || r.number()? != 0 { return .None }
+    }
+    if r.done() && lines.len() > 0 { .Some(std.text.join(lines, "\n")) } else { .None }
+}

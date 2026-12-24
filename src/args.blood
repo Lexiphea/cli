@@ -1,0 +1,134 @@
+/// The subset of argparse the commands use. No abbreviations and no `--`.
+namespace bygones
+
+@derive(Copy, Eq)
+pub enum Kind {
+    Flag
+    /// Needs a value
+    Value
+    /// Optional value
+    Opt
+    /// Like Opt, with any further consecutive values returned in order
+    Many
+}
+
+/// An option: its short letter (0 for none), its long name and what it takes.
+pub struct Spec { pub short: u8, pub long: str, pub kind: Kind }
+
+/// The parsed options by long name. `value` is `.None` for a flag, or an `Opt` without a value.
+pub struct Given { pub long: str, pub value: Option<str> }
+
+pub struct Opts {
+    pub given: Vec<Given>
+    /// Positional arguments, or the extra values of a `Many` option
+    pub rest: Vec<str>
+}
+
+pub fn Opts.has(o: Opts, long: str) -> bool { o.given.any({ g => g.long == long }) }
+
+/// The option's value, "" when it is absent or has none.
+pub fn Opts.value(o: Opts, long: str) -> str {
+    for g in o.given {
+        if g.long == long { return g.value.clone() ?? "" }
+    }
+    ""
+}
+
+/// Given without a value?
+pub fn Opts.bare(o: Opts, long: str) -> bool { o.given.any({ g => g.long == long && g.value is .None }) }
+
+fn Opts.set(mut o: Opts, long: str, move value: Option<str>) {
+    o.given.retain({ g => g.long != long })
+    o.given.push(Given { long: long.clone(), value })
+}
+
+fn all_digits(b: [u8]) -> bool {
+    for c in b { if c < '0' || c > '9' { return false } }
+    b.len() > 0
+}
+
+/// Can argparse take `t` as an option's value? (Not option-like, or a negative number.)
+fn is_value(t: str) -> bool {
+    let b: [u8] = t
+    if b.len() < 2 || b[0] != '-' { return true }
+    let r = b[1..]
+    if all_digits(r) { return true }
+    let dot = r.find_byte(0, r.len(), '.')
+    dot < r.len() && (dot == 0 || all_digits(r[..dot])) && all_digits(r[dot + 1..])
+}
+
+fn label(s: Spec) -> str {
+    if s.short == 0 { return "--${s.long}" }
+    let out = "-"
+    out.push_byte(s.short)
+    out.push("/--")
+    out.push(s.long)
+    out
+}
+
+fn unknown(t: str) -> Stop { Stop.Usage { msg: "unrecognized arguments: $t" } }
+
+fn by_long(specs: Vec<Spec>, name: str, tok: str) -> u64 fails { Stop } {
+    for i in 0..specs.len() { if specs[i].long == name { return i } }
+    fail unknown(tok)
+}
+
+fn by_short(specs: Vec<Spec>, c: u8, tok: str) -> u64 fails { Stop } {
+    for i in 0..specs.len() { if specs[i].short == c && c != 0 { return i } }
+    fail unknown(tok)
+}
+
+pub fn parse_args(toks: [str], specs: Vec<Spec>, positionals: bool) -> Opts fails { Stop } {
+    for t in toks { if t == "-h" || t == "--help" { fail Stop.Help } }
+    let o = Opts { given: [], rest: [] }
+    let i: u64 = 0
+    while i < toks.len() {
+        let t = toks[i]
+        i += 1
+        let at: u64 = 0
+        let explicit: Option<str> = .None
+        if t.starts_with("--") {
+            let eq = std.text.find(t, "=") ?? t.len()
+            at = by_long(specs, t[2..eq], t)?
+            if eq < t.len() { explicit = .Some(t[eq + 1..].clone()) }
+        } else if t.len() >= 2 && t.starts_with("-") && !is_value(t) {
+            at = by_short(specs, t.byte(1), t)?
+            if t.len() > 2 { explicit = .Some(if t.byte(2) == '=' { t[3..].clone() } else { t[2..].clone() }) }
+            // Combined flags: `-nN`
+            while specs[at].kind == Kind.Flag && explicit is .Some(more) {
+                if t.contains("=") { fail unknown(t) }
+                o.set(specs[at].long, .None)
+                at = by_short(specs, more.byte(0), t)?
+                explicit = if more.len() > 1 { .Some(more[1..].clone()) } else { .None }
+            }
+        } else if positionals {
+            o.rest.push(t.clone())
+            continue
+        } else {
+            fail unknown(t)
+        }
+        let spec = specs[at]
+        let value: Option<str> = .None
+        if explicit is .Some(v) {
+            if spec.kind == Kind.Flag { fail Stop.Usage { msg: "argument ${label(spec)}: ignored explicit argument '$v'" } }
+            value = .Some(v.clone())
+        } else if spec.kind != Kind.Flag {
+            if i < toks.len() && is_value(toks[i]) {
+                value = .Some(toks[i].clone())
+                i += 1
+            } else if spec.kind == Kind.Value {
+                fail Stop.Usage { msg: "argument ${label(spec)}: expected one argument" }
+            }
+        }
+        if spec.kind == Kind.Many {
+            // Repeated options keep the last occurrence, as for a single value
+            o.rest.clear()
+            while i < toks.len() && is_value(toks[i]) {
+                o.rest.push(toks[i].clone())
+                i += 1
+            }
+        }
+        o.set(spec.long, move value)
+    }
+    o
+}

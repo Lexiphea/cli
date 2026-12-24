@@ -1,3 +1,4 @@
 /result
-/rs/target/
+/target/
+/.blood/
 /.docs/

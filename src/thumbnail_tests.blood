@@ -1,0 +1,155 @@
+namespace bygones
+
+/// A picture with flat, smooth and noisy parts, so that its rows and blocks don't all compress alike.
+fn picture(w: u64, h: u64) -> image.Image {
+    let pixels: Vec<u8> = Vec.with_capacity(w * h * 4)
+    let r: u64 = 1
+    for y in 0..h { for x in 0..w {
+        r = (r * 1103515245 + 12345) % 2147483648
+        let noise = if y * 3 > h && (x / 40 + y / 40) % 2 == 0 { r >> 16 } else { 0 }
+        pixels.push_bytes([(x * 255 / w + noise & 255).to_u8(), (y * 255 / h + noise / 2 & 255).to_u8(), (noise & 255).to_u8(), 255])
+    } }
+    image.Image { w: w.to_u32(), h: h.to_u32(), pixels }
+}
+
+/// What the image package gives.
+fn plain_thumb(file: [u8]) -> Option<Rgb8> {
+    let img = (try image.decode(file, WALL_CAPS)).ok()?
+    .Some(shrink(img.w.to_u64(), img.h.to_u64(), 4, img.pixels))
+}
+
+fn same(a: Option<Rgb8>, b: Option<Rgb8>) -> bool {
+    if a is .Some(x) && b is .Some(y) { x.w == y.w && x.h == y.h && x.px.view_of().eq(y.px) } else { false }
+}
+
+test "a PNG gives the package's thumbnail" {
+    for (w, h) in [(1u64, 1u64), (128, 128), (129, 60), (700, 501), (90, 1200)] {
+        let .Ok(file) = try image.png_encode(picture(w, h)) else {
+                assert false
+                return
+            }
+        assert same(png_thumb(file), plain_thumb(file))
+        assert png_thumb(file[..file.len() - 13]) is .None
+        // A checksum notices any change
+        file[file.len() / 2] ^= 4
+        assert png_thumb(file) is .None
+    }
+}
+
+/// A grey pixel after `n` empty blocks.
+fn padded_png(n: u64) -> Vec<u8> {
+    let z: Vec<u8> = [0x78, 1]
+    for _ in 0..n { z.push_bytes([0, 0, 0, 255, 255]) }
+    z.push_bytes([1, 2, 0, 253, 255, 0, 128, 0, 130, 0, 129])
+    let head: Vec<u8> = [0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]
+    let file = std.bytes.Bytes.new()
+    file.push_bytes(b"\x89PNG\r\n\x1a\n")
+    for (name, body) in [("IHDR", head), ("IDAT", z), ("IEND", [])] {
+        file.push_u32_be(body.len().to_u32())
+        let from = file.len()
+        file.push_str(name)
+        file.push_bytes(body)
+        file.push_u32_be(std.hash.crc32(file.view_range(from, file.len())))
+    }
+    file.view_of().to_vec()
+}
+
+test "other files are left to the package" {
+    // It allows only so many blocks
+    assert same(png_thumb(padded_png(4000)), plain_thumb(padded_png(4000)))
+    assert plain_thumb(padded_png(4100)) is .None
+    assert png_thumb(padded_png(4100)) is .None
+    assert png_thumb(b"P6\n1 1\n255\nabc") is .None
+    assert png_thumb(b"GIF89a\x01\0\x01\0\0\0\0,\0\0\0\0\x01\0\x01\0\0") is .None
+    assert read_markers(b"\xff\xd8\xff\xd9") is .None
+    assert read_markers(b"\xff\xd8\xff\xda\0\x02") is .None
+}
+
+fn jpegs_match() -> bool needs { Forks } {
+    for (w, h) in [(16u64, 16u64), (129, 60), (1500, 1003)] { for quality in [40u32, 97] { for halve in [false, true] {
+        let source = picture(w, h)
+        let made: Option<Vec<u8>> = if halve { try image.jpeg_encode_420(source, quality) } else { try image.jpeg_encode(source, quality) }
+        let .Some(file) = made else { return false }
+        for helpers in [0u64, 1, 7] { if !same(jpeg_thumb(file, helpers), plain_thumb(file)) { return false } }
+        if jpeg_thumb(file[..file.len() / 2], 7) is .Some(_) { return false }
+        // Restarts that never come
+        let late: Vec<u8> = file[..file.len() - 2].to_vec()
+        late.push_bytes([0xff, 0xdd, 0, 4, 0, 1, 0xff, 0xd9])
+        if jpeg_thumb(late, 0) is .Some(_) { return false }
+    } } }
+    true
+}
+
+test "a JPEG gives the package's thumbnail, however many processes share it" {
+    let good = provide { std.sys.ProcSys, std.os.Libc, Posix } { jpegs_match() }
+    assert good
+}
+
+test "a PPM's thumbnail doesn't depend on how it arrives" {
+    for (w, h) in [(1u64, 1u64), (300, 200), (100, 700)] {
+        let source = picture(w, h)
+        let file = std.bytes.Bytes.new()
+        file.push_str("P6\n$w $h\n255\n")
+        for i in 0..w * h { file.push_bytes(source.pixels[i * 4..i * 4 + 3]) }
+        for step in [100u64, 4096, 1000000] {
+            let ppm = Ppm { w: 0, h: 0, rows: [], xs: [], px: [], skip: 0 }
+            let held = std.bytes.Bytes.new()
+            let at: u64 = 0
+            while at < file.len() {
+                let n = std.num.min(step, file.len() - at)
+                held.push_bytes(file.view_range(at, at + n))
+                at += n
+                ppm.take(mut held)
+            }
+            assert ppm.whole()
+            assert same(.Some(Rgb8 { w: ppm.xs.len(), h: ppm.rows.len(), px: ppm.px.clone() }), .Some(shrink(w, h, 4, source.pixels)))
+        }
+    }
+}
+
+/// A zlib-compressed file in Base64.
+fn unpacked(text: str) -> Vec<u8> {
+    let z: Option<Vec<u8>> = try std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard)
+    let file: Option<Vec<u8>> = try std.compress.deflate.inflate_zlib(z ?? [], std.compress.deflate.Options { max_out: 4096 })
+    file ?? []
+}
+
+test "progressive refinement passes 62 bits at once, and stops at the band's end" {
+    provide { std.sys.ProcSys, std.os.Libc, Posix } {
+        let dense = unpacked("eNr7f+P/bQZnhgQKwf9DDNwcDBwcDIyMggz/jzCIMDAyoIH/txg4GDFEsQGgflEBdKWMMAMY7RlXUQaWhqKC9RALodYgbIRbKEDAwUwsUAaHBEVA/v9NAAC8Yc4=")
+        assert same(jpeg_thumb(dense, 0), plain_thumb(dense))
+        let damaged = unpacked("eNr7f+P/bQZnBi4Kwf9DDNwcDEDIyCjI8P8IgwgDIwMa+H8LJAti1QMViAowoqlghKlgtGcMRQXREA1QZXCgCNcg0AgVYv5/EwCyMhyl")
+        assert damaged.len() == 210 && plain_thumb(damaged) is .None
+        assert jpeg_thumb(damaged, 0) is .None
+    }
+}
+
+/// Undo a row's filter byte by byte, as the PNG specification has it.
+fn unfilter_plainly(row: [u8], above: [u8], filter: u8, bpp: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..row.len() {
+        let left: i32 = if i >= bpp { out[i - bpp].to_i32() } else { 0 }
+        let up: i32 = above[i].to_i32()
+        let corner: i32 = if i >= bpp { above[i - bpp].to_i32() } else { 0 }
+        let p = left + up - corner
+        let (a, b, c) = ((p - left).abs(), (p - up).abs(), (p - corner).abs())
+        let guess: i32 = if filter == 1 { left } else if filter == 2 { up } else if filter == 3 { (left + up) / 2 }
+            else if a <= b && a <= c { left } else if b <= c { up } else { corner }
+        out.push(((row[i].to_i32() + guess) % 256).to_u8())
+    }
+    out
+}
+
+test "rows of any length and filter come out as the specification says" {
+    let state: u64 = 3
+    for bpp in 1..5u64 { for filter in [1u8, 2, 3, 4] { for pixels in 1..90u64 {
+        let bytes = pixels * bpp
+        let raw: Vec<u8> = []
+        // Mostly extremes, where differences are large
+        for _ in 0..bytes * 2 + 7 { raw.push([0u8, 1, 127, 128, 254, 255, next_index(mut state, 256).to_u8()][next_index(mut state, 7)]) }
+        let want = unfilter_plainly(raw[bytes + 7..], raw[..bytes], filter, bpp)
+        let before = raw[..bytes + 7].to_vec()
+        unfilter(mut raw[0..bytes * 2 + 7], filter, bytes, bpp)
+        assert raw[bytes + 7..].eq(want) && raw[..bytes + 7].eq(before)
+    } } }
+}

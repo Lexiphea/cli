@@ -1,8 +1,0 @@
-[build]
-# Built on the machine that runs it (setup-dotfiles.sh), so use its CPU features: quantizing is about 1.5x faster
-rustflags = ["-C", "target-cpu=native"]
-
-[alias]
-# The build to install. Not loading shared libraries saves about 0.25 ms per command. This links only the
-# final binary statically: in rustflags it would break proc macros, or need a --target that moves the output.
-static = ["rustc", "--release", "--", "-C", "target-feature=+crt-static"]

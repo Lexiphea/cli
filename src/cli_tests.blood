@@ -1,0 +1,145 @@
+namespace bygones
+
+fn numbers(ns: [u64]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for n in ns { put_number(mut out, n) }
+    out
+}
+
+test "Qt strings and completions" {
+    let buf: Vec<u8> = [COMPLETED, 0]
+    put_string(mut buf, "A🌿")
+    assert buf[2..].eq([0, 0, 0, 6, 0, 65, 0xd8, 0x3c, 0xdf, 0x3f])
+    assert (completed(buf.clone()) ?? .None) == .Some("A🌿")
+    assert (completed([COMPLETED, 0, 0, 0, 0, 0]) ?? .None) == .Some("")
+    assert completed([COMPLETED, 1, 255, 255, 255, 255]) is .Some(.None)
+    assert completed(buf[..buf.len() - 1].to_vec()) is .None
+    assert completed([COMPLETED, 0, 0, 0, 0, 1, 0]) is .None
+    assert completed([FUNCTION, 0, 0, 0, 0, 0]) is .None
+}
+
+test "only real PIDs are signalled" {
+    let list = (try std.json.Value.parse("[{\"pid\": 7}, {\"pid\": -1}, {\"pid\": 0}, {\"pid\": 4294967303}, {\"id\": 3}]")).ok()
+    assert list is .Some(_)
+    if list is .Some(l) { assert listed_pids(l).view_of().eq([7]) }
+}
+
+test "a shell that hangs up is an error" {
+    let code: i32 = provide { std.os.Libc } {
+        try {
+            let (ours, theirs) = std.os.unix_pair()?
+            defer std.os.close_quiet(move ours)
+            std.os.close_quiet(move theirs)
+            let _ = finish_exchange(ours, [1], 100)?
+            0
+        } catch { std.os.Errno { code } => code, _ => -1 }
+    }
+    assert code == std.os.EPIPE
+}
+
+test "an instance must match the config, pid and display" {
+    let config = "/config/caelestia/shell.qml"
+    let lock: Vec<u8> = []
+    for field in ["id", config.clone(), "shell", "app"] { put_string(mut lock, field) }
+    for _ in 0..13u64 { lock.push(0) }
+    put_number(mut lock, 42)
+    put_string(mut lock, "wayland/test")
+    assert matches_instance(lock.clone(), config, 42, "wayland/test") == .Some(true)
+    assert matches_instance(lock.clone(), config, 42, "wayland/other") == .Some(false)
+    assert matches_instance(lock.clone(), "/other", 42, "wayland/test") == .Some(false)
+    assert matches_instance(lock.clone(), config, 41, "wayland/test") is .None
+    assert matches_instance(lock[..lock.len() - 1].to_vec(), config, 42, "wayland/test") is .None
+}
+
+test "target lists with properties are left to qs" {
+    let reply: Vec<u8> = [TARGET_LIST]
+    reply.append_cloned(numbers([1]))
+    put_string(mut reply, "drawers")
+    reply.append_cloned(numbers([1]))
+    for s in ["toggle", "void"] { put_string(mut reply, s) }
+    reply.append_cloned(numbers([1]))
+    for s in ["name", "string"] { put_string(mut reply, s) }
+    let plain = reply.clone()
+    plain.append_cloned(numbers([0, 0]))
+    assert format_targets(plain) == .Some("target drawers\n  function toggle(name: string): void")
+    reply.append_cloned(numbers([0, 1]))
+    assert format_targets(reply) is .None
+}
+
+test "regions" {
+    let r = parse_region("320x240+-5+10 junk")
+    assert r is .Some(a) && a.x == -5 && a.y == 10 && a.w == 320 && a.h == 240
+    assert parse_region("320x240") is .None
+    assert parse_region("nope") is .None
+}
+
+test "file URIs escape all but unreserved characters" {
+    assert file_uri("/a b/é~_.-1") == "file:///a%20b/%C3%A9~_.-1"
+}
+
+test "thumbnails keep the closest aspect ratio" {
+    assert thumb_size(100, 100) == (100, 100)
+    assert thumb_size(3840, 2160) == (128, 72)
+    assert thumb_size(1000, 10) == (128, 1)
+    assert thumb_size(10, 100000) == (1, 128)
+}
+
+test "a flat JPEG decodes to its colour" {
+    let px: Vec<u8> = []
+    for _ in 0..17 * 5u64 { px.push_bytes([200, 100, 50]) }
+    let back = decode_jpeg(encode_jpeg(Rgb8 { w: 17, h: 5, px }))?
+    assert back.w == 17 && back.h == 5
+    for i in 0..back.px.len() {
+        let want = [200i32, 100, 50][i % 3]
+        assert (back.px[i].to_i32() - want).abs() <= 2
+    }
+}
+
+test "arguments" {
+    let specs: Vec<Spec> = [flag('n', "names"), flag('m', "modes"), value('t', "threshold")]
+    let toks: Vec<str> = ["-nm", "-t", "-1.5"]
+    let o = parse_args(toks, specs, false)?
+    assert o.has("names") && o.has("modes") && o.value("threshold") == "-1.5"
+    let missing: Vec<str> = ["-t"]
+    let r: Option<Opts> = try parse_args(missing, specs, false)
+    assert r is .None
+}
+
+fn for_rust(words: [str]) -> str {
+    let flags: Vec<Spec> = [flag('r', "restart"), flag('s', "show"), flag('k', "kill")]
+    let .Ok(o) = try parse_args(words, flags, true) else { return "error" }
+    std.text.join(rust_command("/rs", o), " ")
+}
+
+test "commands for the Rust shell" {
+    assert for_rust(["lock", "isLocked"]) == "/rs --plain lock isLocked"
+    assert for_rust(["-s"]) == "/rs --plain show"
+    assert for_rust(["-k"]) == "/rs quit"
+    assert for_rust([]) == "/rs"
+}
+
+/// `clean_path` part by part, as pathlib does it.
+fn clean_plainly(p: str) -> str {
+    let kept: Vec<str> = []
+    let parts = p.split("/")
+    for i in 0..parts.len() { if parts[i] != "" && (parts[i] != "." || i == 0) { kept.push(parts[i].clone()) } }
+    let joined = std.text.join(kept, "/")
+    if p.starts_with("/") { "/$joined" } else { joined }
+}
+
+test "paths come out clean, whether or not they already were" {
+    // All strings of up to seven of these
+    let count: u64 = 1
+    for len in 0..8u64 {
+        for n in 0..count {
+            let p = ""
+            let rest = n
+            for _ in 0..len {
+                p.push_byte(b"/.a"[rest % 3])
+                rest /= 3
+            }
+            assert clean_path(p) == clean_plainly(p)
+        }
+        count *= 3
+    }
+}

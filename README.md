@@ -1,8 +1,8 @@
-# caelestia-cli
+# bygones-cli
 
-A Rust fork of [caelestia-dots/cli](https://github.com/caelestia-dots/cli), the main control script for
-the Caelestia dotfiles. Same commands, config and templates; no Python. It lives as a submodule of
-[Lexiphea/lexiphea-dotfiles](https://github.com/Lexiphea/lexiphea-dotfiles).
+A fork of [caelestia-dots/cli](https://github.com/caelestia-dots/cli) in [Blood](https://blood-lang.org): the main
+control script for the desktop in [Lexiphea/lexiphea-dotfiles](https://github.com/Lexiphea/lexiphea-dotfiles), where
+it lives as a submodule. The command is still called `caelestia`, with the same commands, config and templates.
 
 <details><summary id="dependencies">External dependencies</summary>
 
@@ -17,17 +17,17 @@ the Caelestia dotfiles. Same commands, config and templates; no Python. It lives
 
 ## Installation
 
-Install [`rust`](https://www.rust-lang.org) and the [dependencies](#dependencies), then build it and link the
-binary onto your `PATH`:
+Install [`blood`](https://blood-lang.org) 0.0.19, `clang`, glibc's static libraries and the
+[dependencies](#dependencies), then build it and link the binary onto your `PATH`:
 
 ```sh
-git clone https://github.com/Lexiphea/cli.git caelestia-cli && cd caelestia-cli
-(cd rs && cargo static) # from rs/, where .cargo/config.toml defines it and the CPU tuning
-ln -s "$PWD/rs/target/release/caelestia" ~/.local/bin/caelestia
+git clone https://github.com/Lexiphea/cli.git bygones-cli && cd bygones-cli
+./build
+ln -s "$PWD/target/caelestia" ~/.local/bin/caelestia
 sudo cp completions/caelestia.fish /usr/share/fish/vendor_completions.d/caelestia.fish
 ```
 
-The binary reads its templates from `src/caelestia/data` in this checkout, so keep it where it was built.
+The binary reads its colour schemes and templates from `data` in this checkout, so keep it where it was built.
 In the dotfiles, `setup-dotfiles.sh` does all of this, and its git hook rebuilds the binary after pulls
 that move this submodule.
 
@@ -78,6 +78,7 @@ All subcommands/options can be explored via the help flag.
 $ caelestia -h
 usage: caelestia [-h] [-v] COMMAND ...
 
+Powered by Blood
 Main control script for the Caelestia dotfiles
 
 options:
@@ -89,9 +90,10 @@ subcommands:
 
   COMMAND        the subcommand to run
     shell        start or message the shell
+    toggle       switch between the Rust shell and Quickshell
     scheme       manage the colour scheme
-    record       start a screen recording
     wallpaper    manage the wallpaper
+    record       start a screen recording
 ```
 
 ### Wallpaper previews
@@ -193,3 +195,19 @@ All configuration options are in `~/.config/caelestia/cli.json`.
 ```
 
 </details>
+
+## Development
+
+```sh
+blood check && blood test
+tests/test.sh                          # the binary itself, in a sandbox
+tests/toggle.sh                        # `caelestia toggle`, away from the real desktop
+OLD=target/before tests/compare.sh     # same output, files and commands as an earlier build? -c: empty caches
+tests/bench.sh                         # how long the usual commands take
+```
+
+`png` and `jpeg_thumb` decode only the pixels a thumbnail needs. They leave any file they don't fully support, or
+that is damaged, to the `image` package. TIFFs decode through ffmpeg. `hct`, `material` and `quantize` are ported
+from the material-colors crate ([license](material-colors.LICENSE)).
+
+`caelestia toggle` switches with a drop-in for `caelestia-shell.service`, `60-quickshell.conf`: there means Quickshell.

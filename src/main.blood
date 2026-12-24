@@ -1,0 +1,247 @@
+/// caelestia: `scheme`, `wallpaper` (with every app theme), `shell` and `record`.
+namespace bygones
+
+const VERSION: str = "1.1.3"
+
+fn choice(flag: str, v: str, ok: [str]) fails { Stop } {
+    for x in ok { if x == v { return } }
+    fail Stop.Usage { msg: "argument $flag: invalid choice: '$v' (choose from ${std.text.join(ok.to_vec(), ", ")})" }
+}
+
+fn flag(short: u8, long: str) -> Spec { Spec { short, long: long.clone(), kind: .Flag } }
+fn value(short: u8, long: str) -> Spec { Spec { short, long: long.clone(), kind: .Value } }
+
+fn fields(o: Opts, names: [str; 4]) -> Fields {
+    Fields { on: [o.has(names[0]), o.has(names[1]), o.has(names[2]), o.has(names[3])] }
+}
+
+/// What a plan leaves to do after its effects.
+enum Next {
+    Done
+    Apply { cfg: Config }
+    /// Apply, then run the wallpaper hook for this wallpaper and thumbnail
+    ApplyWall { cfg: Config, wall: str }
+}
+
+fn theme_ready(c: Ctx) -> Config needs { std.os.Libc } fails { Stop } {
+    let cfg = Config.load(c.p)?
+    precheck(cfg, c.cur)?
+    cfg
+}
+
+fn plan_scheme(mut c: Ctx, args: Vec<str>) -> Next needs { Sys } fails { Stop } {
+    if args.len() < 2 { fail Stop.Help }
+    let verb = args[1]
+    let toks = args.view_of()[2..]
+    if verb == "list" {
+        let o = parse_args(toks, [flag('n', "names"), flag('f', "flavours"), flag('m', "modes"), flag('v', "variants")], false)?
+        scheme_list(mut c, fields(o, ["names", "flavours", "modes", "variants"]))?
+        return .Done
+    }
+    if verb == "get" {
+        let o = parse_args(toks, [flag('n', "name"), flag('f', "flavour"), flag('m', "mode"), flag('v', "variant")], false)?
+        scheme_get(mut c, fields(o, ["name", "flavour", "mode", "variant"]))?
+        return .Done
+    }
+    if verb == "set" {
+        let o = parse_args(toks, [
+            flag(0, "notify"), flag('r', "random"), value('n', "name"), value('f', "flavour"), value('m', "mode"), value('v', "variant"),
+        ], false)?
+        let a = SetArgs {
+            notify: o.has("notify"),
+            random: o.has("random"),
+            name: o.value("name"),
+            flavour: o.value("flavour"),
+            mode: o.value("mode"),
+            variant: o.value("variant"),
+        }
+        if o.has("name") { choice("-n/--name", a.name, c.names()?)? }
+        if o.has("mode") { choice("-m/--mode", a.mode, ["dark", "light"])? }
+        if o.has("variant") { choice("-v/--variant", a.variant, VARIANTS)? }
+        c.lock()?
+        if scheme_set(mut c, a)? { return .Apply(theme_ready(c)?) }
+        return .Done
+    }
+    if verb.starts_with("-") {
+        let _ = parse_args(args.view_of()[1..], [], false)?
+    }
+    fail Stop.Usage { msg: "argument: invalid choice: '$verb' (choose from list, get, set)" }
+}
+
+fn plan_wallpaper(mut c: Ctx, args: Vec<str>) -> Next needs { Sys, std.tasks.Tasks } fails { Stop } {
+    let o = parse_args(args.view_of()[1..], [
+        Spec { short: 'p', long: "print", kind: .Many },
+        Spec { short: 'r', long: "random", kind: .Opt },
+        value('f', "file"), flag('n', "no-filter"), value('t', "threshold"), flag('N', "no-smart"),
+    ], false)?
+    let no_smart = o.has("no-smart")
+    // `-p` alone means the current wallpaper, `-r` alone the wallpapers directory
+    let print = if o.bare("print") { current_wall(c)? } else { o.value("print") }
+    let random = if o.bare("random") { c.p.wallpapers.clone() } else { o.value("random") }
+    let file = o.value("file")
+    if o.has("print") && (print != "" || o.rest.len() > 0) {
+        print_colours(mut c, print, o.rest, no_smart)?
+        return .Done
+    }
+    if file != "" {
+        c.lock()?
+        let wall = set_wall(mut c, file, no_smart, .None)?
+        return .ApplyWall { cfg: theme_ready(c)?, wall }
+    }
+    if random != "" {
+        let threshold: f64 = 0.8
+        if o.has("threshold") {
+            let t = o.value("threshold")
+            threshold = std.num.parse_f64(t) catch { std.Malformed { .. } => fail Stop.Usage { msg: "argument -t/--threshold: invalid float value: '$t'" } }
+        }
+        c.lock()?
+        let wall = random_wall(mut c, random, o.has("no-filter"), threshold, no_smart)?
+        return .ApplyWall { cfg: theme_ready(c)?, wall }
+    }
+    let w = current_wall(c)?
+    c.print(if w == "" { "No wallpaper set" } else { w })
+    .Done
+}
+
+fn plan_shell(mut c: Ctx, args: Vec<str>) -> Next needs { Rec } fails { Stop } {
+    let o = parse_args(args.view_of()[1..], [
+        flag('d', "daemon"), flag('r', "restart"), flag('s', "show"), flag('l', "log"), flag('k', "kill"), value(0, "log-rules"),
+    ], true)?
+    run_shell(mut c, o)?
+    .Done
+}
+
+fn plan_record(c: Ctx, args: Vec<str>) -> Next needs { Rec } fails { Stop } {
+    let o = parse_args(args.view_of()[1..], [
+        Spec { short: 'r', long: "region", kind: .Opt },
+        value('w', "window"), value('W', "workspace"), flag('s', "sound"), flag('p', "pause"), flag('c', "clipboard"),
+    ], false)?
+    run_record(c, o)?
+    .Done
+}
+
+fn plan(mut c: Ctx, args: Vec<str>) -> Next needs { Rec, std.tasks.Tasks } fails { Stop } {
+    if args.is_empty() { fail Stop.Help }
+    let cmd = args[0]
+    if cmd == "scheme" { return plan_scheme(mut c, args)? }
+    if cmd == "wallpaper" { return plan_wallpaper(mut c, args)? }
+    if cmd == "shell" { return plan_shell(mut c, args)? }
+    if cmd == "toggle" {
+        let _ = parse_args(args.view_of()[1..], [], false)?
+        toggle_shell(mut c)?
+        return .Done
+    }
+    if cmd == "record" { return plan_record(c, args)? }
+    if cmd.starts_with("-") {
+        // `-v` wins over anything after it, as argparse runs no command then
+        let _ = parse_args(args.view_of()[..1], [flag('v', "version")], true)?
+        c.print("caelestia-cli $VERSION")
+        return .Done
+    }
+    fail Stop.Usage { msg: "argument COMMAND: invalid choice: '$cmd' (choose from 'shell', 'toggle', 'scheme', 'wallpaper', 'record')" }
+}
+
+fn help(args: Vec<str>) -> str {
+    let cmd = args.get(0) ?? ""
+    let verb = args.get(1) ?? ""
+    if cmd == "scheme" && verb == "list" { HELP_SCHEME_LIST }
+    else if cmd == "scheme" && verb == "get" { HELP_SCHEME_GET }
+    else if cmd == "scheme" && verb == "set" { HELP_SCHEME_SET }
+    else if cmd == "scheme" { HELP_SCHEME }
+    else if cmd == "wallpaper" { HELP_WALLPAPER }
+    else if cmd == "shell" { HELP_SHELL }
+    else if cmd == "toggle" { HELP_TOGGLE }
+    else if cmd == "record" { HELP_RECORD }
+    else { HELP_CAELESTIA }
+}
+
+/// Stdout, held back until exit unless it is a terminal, so that hooks print before anything the CLI
+/// printed (as under Python's block buffering).
+pub struct Out { pub buf: std.bytes.Bytes, pub tty: bool }
+
+pub fn Out.line(mut o: Out, s: [u8]) needs { std.sys.Stdio, std.sys.Process } {
+    o.buf.push_bytes(s)
+    o.buf.push_byte('\n')
+    if o.tty { o.flush() }
+}
+
+pub fn Out.flush(mut o: Out) needs { std.sys.Stdio, std.sys.Process } {
+    if o.buf.len() > 0 { put_out(o.buf) }
+    o.buf.clear()
+}
+
+fn run_effect(e: Effect, mut out: Out) needs { Sys } fails { std.os.Errno, Stop } {
+    match e {
+        .Write { path, text } => atomic_write(path, text)?,
+        .Text { path, text } => {
+            std.os.mkdir_all(std.path.parent(path) ?? "/")?
+            write_file(path, text)?
+        }
+        .Link { link, target } => {
+            std.os.mkdir_all(std.path.parent(link) ?? "/")?
+            try { std.os.unlink(link)? } catch { std.os.Errno { code } if code == std.os.ENOENT => {}, e => fail e }
+            std.os.symlink(target, link)?
+        }
+        .Notify { args } => { let _ = notify(args)? }
+        .Print { text } => out.line(text),
+    }
+}
+
+/// The error that stopped the effects, if any.
+fn run_effects(c: Ctx, mut out: Out) -> Option<str> needs { Sys } {
+    try {
+        for e in c.effects { run_effect(e, mut out)? }
+        .None
+    } catch { std.os.Errno { code } => .Some(errno_text(code)), s => .Some(stop_text(s)) }
+}
+
+pub fn stop_text(s: Stop) -> str {
+    match s {
+        .Fail { msg } => msg.clone(),
+        .Missing => "file not found",
+        .Usage { msg } => msg.clone(),
+        .Help => "",
+    }
+}
+
+fn finish(c: Ctx, next: Next, mut out: Out) -> Option<str> needs { Rec } {
+    let failed = run_effects(c, mut out)
+    if failed is .Some(_) { return failed }
+    try {
+        match next {
+            .Done => {}
+            .Apply { cfg } => apply_colours(c.p, cfg, c.cur, mut out)?,
+            .ApplyWall { cfg, wall } => {
+                apply_colours(c.p, cfg, c.cur, mut out)?
+                wall_hook(c, cfg, wall, mut out)?
+            }
+        }
+        .None
+    } catch { std.os.Errno { code } => .Some(errno_text(code)) }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random, std.os.Libc, std.sys.ProcSys } {
+    let args = std.os.args()
+    let out = Out { buf: std.bytes.Bytes.new(), tty: std.sys.Stdio.is_tty(1) }
+    let c = Ctx.new(Paths.from_env())
+    let failed: Option<str> = try {
+        let next = provide { Posix, std.tasks.PoolTasks } { plan(mut c, args)? }
+        provide { Posix } { finish(c, next, mut out) }
+    } catch {
+        Stop.Help => {
+            out.line(help(args))
+            .None
+        }
+        Stop.Usage { msg } => {
+            std.sys.Stdio.eprintln("caelestia: error: $msg")
+            return 2
+        }
+        s => .Some(provide { Posix } { run_effects(c, mut out) } ?? stop_text(s)),
+    }
+    out.flush()
+    if failed is .Some(msg) {
+        std.sys.Stdio.eprintln("caelestia: $msg")
+        return 1
+    }
+    0
+}

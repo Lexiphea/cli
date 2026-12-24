@@ -7,7 +7,7 @@ function __caelestia_seen
 end
 set -l seen __caelestia_seen
 
-set -l commands shell scheme record wallpaper
+set -l commands shell scheme record wallpaper toggle
 set -l not_seen "not $seen $commands"
 
 # Disable file completions
@@ -21,6 +21,7 @@ complete -c caelestia -n $not_seen -a 'shell' -d 'Start the shell or message it'
 complete -c caelestia -n $not_seen -a 'scheme' -d 'Manage the colour scheme'
 complete -c caelestia -n $not_seen -a 'record' -d 'Start a screen recording'
 complete -c caelestia -n $not_seen -a 'wallpaper' -d 'Manage the wallpaper'
+complete -c caelestia -n $not_seen -a 'toggle' -d 'Switch between the Rust shell and Quickshell'
 
 # Shell
 set -l commands mpris drawers wallpaper notifs

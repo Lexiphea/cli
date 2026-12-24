@@ -1,0 +1,723 @@
+/// Wallpapers: thumbnails and the mode and variant that suit them, previews, and picking one.
+namespace bygones
+
+const IMAGES: [str; 7] = ["jpg", "jpeg", "png", "webp", "tif", "tiff", "gif"]
+const VIDEOS: [str; 5] = ["mp4", "mkv", "webm", "mov", "avi"]
+
+/// The package allows 32 million pixels by default, just short of 8K
+const WALL_CAPS: image.Caps = image.Caps { max_pixels: 1 << 30 }
+
+fn has_ext(path: str, exts: [str]) -> bool {
+    let leaf = std.path.file_name(path) ?? ""
+    // `.jpg` is a hidden file without an extension
+    let dot = std.text.rfind(leaf, ".") ?? 0
+    dot > 0 && exts.any({ e => std.text.eq_ignore_ascii_case(leaf[dot + 1..], e) })
+}
+
+fn is_video(path: str) -> bool { has_ext(path, VIDEOS) }
+
+fn has_wall_ext(path: str) -> bool { has_ext(path, IMAGES) || is_video(path) }
+
+/// The file's `stat`, if it is a wallpaper.
+fn check_wall(path: str) -> std.sys.CStat needs { std.os.Libc } fails { Stop } {
+    let st: Option<std.sys.CStat> = if has_wall_ext(path) { try std.os.stat_bytes(path) } else { .None }
+    let .Some(found) = st else { fail not_a_wall(path) }
+    if std.sys.stat_mode(found) & 0xf000 != 0x8000 { fail not_a_wall(path) }
+    found
+}
+
+fn not_a_wall(path: str) -> Stop { Stop.Fail { msg: "\"$path\" is not a valid image or video" } }
+
+pub fn current_wall(c: Ctx) -> str needs { Sys } fails { Stop } {
+    let .Ok(b) = try read_bytes("${c.p.c_state}/wallpaper/path.txt") else { return "" }
+    try { b.to_str()? } catch { std.Malformed { .. } => fail Stop.Fail { msg: "the current wallpaper's path is not UTF-8" } }
+}
+
+/// A wallpaper's thumbnail and the mode and variant that suit it. The thumbnail carries its pixels and
+/// hash when they were just made, so that nothing reads them back.
+pub struct Cached { pub thumb: Thumbnail, pub mode: str, pub variant: str }
+
+/// `turns` when other threads are running, for the decoders that need much memory. Without it, this may fork.
+fn cached_wall(c_cache: str, wall: str, st: std.sys.CStat, turns: Option<view std.sync.Semaphore>) -> Cached needs { Work } fails { Stop } {
+    try {
+        let memo = memo_find("$c_cache/hashes", wall, st)
+        if memo.hash is .Some(h) && exists("$c_cache/wallpapers/$h/thumbnail.jpg") { return with_smart("$c_cache/wallpapers/$h", [])? }
+        if turns is .Some(t) {
+            if decodes_light(wall) { new_wall(c_cache, wall, memo, false)? } else { t.with_permit(1) { new_wall(c_cache, wall, memo, false)? } }
+        } else { new_wall(c_cache, wall, memo, true)? }
+    } catch {
+        std.os.Errno { code } => fail Stop.Fail { msg: "cannot cache $wall: ${errno_text(code)}" },
+        e => fail Stop.Fail { msg: "cannot cache $wall: ${stop_text(e)}" },
+    }
+}
+
+/// `alone` when no other thread is running.
+fn new_wall(c_cache: str, wall: str, memo: Memo, alone: bool) -> Cached needs { Work } fails { std.os.Errno, Stop } {
+    let early: Option<Frame> = .None
+    let hash = match memo.hash {
+        .Some(h) => h.clone(),
+        .None => {
+            let (h, frame) = hash_and_decode(c_cache, wall, memo, if is_video(wall) { probe_mp4(wall) } else { .None }, alone)?
+            early = move frame
+            h
+        }
+    }
+    fill_cache("$c_cache/wallpapers/$hash", wall, move early)?
+}
+
+/// Let the heap grow in large steps, which the kernel backs with huge pages. Decoding an image
+/// otherwise takes about a thousand page faults.
+fn grow_heap_fast() needs { Posix } { let _ = Posix.mallopt(-2, 16 << 20) } // M_TOP_PAD
+
+/// Images smaller than this decode sooner than a helper would be worth its start
+const WORTH_FORKING: i64 = 1 << 19
+
+/// A wallpaper's hash. Unless its thumbnail turns out to be cached, also its first frame, decoded by
+/// another process in the meantime.
+fn hash_and_decode(c_cache: str, wall: str, memo: Memo, video: Option<Track>, alone: bool) -> (str, Option<Frame>) needs { Work } fails { std.os.Errno, Stop } {
+    if is_video(wall) {
+        // Hashing reads the whole file as well
+        let short = shortcuts(video, true)
+        let started = try start_frame(wall, short)
+        let .Ok(child) = move started else { return (hash_and_save(wall, memo)?, .None) }
+        let hash = try hash_and_save(wall, memo)
+        if !uncached(c_cache, hash) {
+            std.sys.IoChild.abort(move child)
+            return (hash?, .None)
+        }
+        let frame = try { finish_frame(move child, alone)? } catch { e => if short > 0 { first_frame(wall, short - 1)? } else { fail e } }
+        return (hash?, .Some(frame))
+    }
+    if alone { grow_heap_fast() }
+    if !alone || std.os.cpu_count() == 1 || std.sys.stat_size(std.os.stat_bytes(wall)?) < WORTH_FORKING { return hash_then_decode(c_cache, wall, memo)? }
+    let .Some((pid, fd)) = start_helper(wall) else { return hash_then_decode(c_cache, wall, memo)? }
+    let hash = try hash_and_save(wall, memo)
+    let small: Option<Rgb8> = .None
+    if uncached(c_cache, hash) { small = helper_pixels(fd) } else { let _ = std.sys.ProcSys.kill(pid, 9) }
+    std.os.close_quiet(std.os.from_raw(fd))
+    let status = std.sys.SpawnStatus { value: 0 }
+    while (try std.sys.ProcSys.wait(pid, mut status, 0)) is .Err(e) && e.code == std.os.EINTR {}
+    // Without an answer, decoding it again here says what is wrong
+    (hash?, match move small { .Some(s) => .Some(Frame { w: 0, h: 0, small: s }), .None => .None })
+}
+
+/// The same in this process, reading the file only once if it can be mapped.
+fn hash_then_decode(c_cache: str, wall: str, memo: Memo) -> (str, Option<Frame>) needs { Work } fails { std.os.Errno } {
+    let fd = std.os.open(wall, O_CLOEXEC, 0)?
+    defer std.os.close_quiet(move fd)
+    let mapped = map_file(fd, false)?
+    let .Some(map) = move mapped else { return (hash_and_save(wall, memo)?, .None) }
+    let hash = hash_bytes(map.view_of())
+    memo_save(memo, hash)
+    let small: Option<Rgb8> = .None
+    // If this fails, decoding it again says what is wrong
+    if uncached(c_cache, .Ok(hash.clone())) && (try decode_small(map.view_of(), 0)) is .Ok(.Some(s)) { small = .Some(s.clone()) }
+    let _ = try std.ReadMap.close(move map)
+    (hash, match move small { .Some(s) => .Some(Frame { w: 0, h: 0, small: s }), .None => .None })
+}
+
+/// Hash a file and remember that, whether or not it then decodes.
+fn hash_and_save(wall: str, memo: Memo) -> str needs { Work } fails { std.os.Errno } {
+    let h = hash_file(wall)?
+    memo_save(memo, h)
+    h
+}
+
+fn uncached(c_cache: str, hash: Result<str, std.os.Errno>) -> bool needs { std.os.Libc } {
+    match hash { .Ok(h) => !exists("$c_cache/wallpapers/$h/thumbnail.jpg"), .Err(_) => false }
+}
+
+/// Fork a helper that decodes an image and writes its thumbnail to a pipe. Returns its pid and the pipe.
+fn start_helper(wall: str) -> Option<(i32, i32)> needs { Work } {
+    let pipe = std.sys.PipePair { read: -1, write: -1 }
+    let _ = (try std.sys.ProcSys.pipe2(mut pipe, O_CLOEXEC)).ok()?
+    let forked: Option<i32> = (try Posix.fork()).ok()
+    if forked is .Some(0) {
+        // Or a full pipe could block it for ever once the parent is gone
+        std.os.close_quiet(std.os.from_raw(pipe.read))
+        // Short enough for the pipe to hold it all: at most 128x128 pixels
+        let decoded: Option<Option<Rgb8>> = try decode_file(wall, true)
+        if decoded is .Some(.Some(s)) {
+            let out: Vec<u8> = [s.w.to_u8(), s.h.to_u8()]
+            out.push_bytes(s.px)
+            let _ = try std.os.Libc.write(pipe.write, out)
+        }
+        std.sys.ProcSys._exit(0)
+    }
+    std.os.close_quiet(std.os.from_raw(pipe.write))
+    if forked is .Some(pid) { return .Some((pid, pipe.read)) }
+    std.os.close_quiet(std.os.from_raw(pipe.read))
+    .None
+}
+
+/// What the helper wrote, if it is complete.
+fn helper_pixels(fd: i32) -> Option<Rgb8> needs { std.os.Libc } {
+    let b: Vec<u8> = Vec.filled(2 + 128 * 128 * 3, 0)
+    let got: u64 = 0
+    while got < b.len() {
+        let n = (try std.os.Libc.read(fd, mut b[got..])).ok()?.to_u64()
+        if n == 0 { break }
+        got += n
+    }
+    if got < 2 { return .None }
+    let w = b[0].to_u64()
+    let h = b[1].to_u64()
+    if got != 2 + w * h * 3 { return .None }
+    .Some(Rgb8 { w, h, px: b[2..got].to_vec() })
+}
+
+fn fill_cache(cache: str, wall: str, move early: Option<Frame>) -> Cached needs { Work } fails { std.os.Errno, Stop } {
+    if exists("$cache/thumbnail.jpg") { return with_smart(cache, [])? }
+    let small = if is_video(wall) {
+        let frame = match move early { .Some(f) => f, .None => first_frame(wall, shortcuts(probe_mp4(wall), false))? }
+        atomic_write("$cache/size.txt", "${frame.w} ${frame.h}")?
+        frame.small
+    } else {
+        match move early { .Some(f) => f.small, .None => thumbnail_of(wall)? }
+    }
+    let jpg = encode_jpeg(small)
+    atomic_write("$cache/thumbnail.jpg", jpg)?
+    with_smart(cache, jpg)?
+}
+
+/// Add the mode and variant to a cached thumbnail. `jpg` is its contents if they were just written.
+fn with_smart(cache: str, jpg: [u8]) -> Cached needs { std.os.Libc, std.sys.Process } fails { std.os.Errno, Stop } {
+    let thumb = Thumbnail { path: "$cache/thumbnail.jpg" }
+    if jpg.len() > 0 { thumb.hash = .Some(hash_bytes(jpg)) }
+    if read_smart(cache) is .Some(s) { return Cached { thumb, mode: s.0.clone(), variant: s.1.clone() } }
+    let rgb = if jpg.len() > 0 { decode_jpeg(jpg)? } else { read_jpeg(thumb.path)? }
+    let (mode, variant) = smart(rgb)
+    atomic_write("$cache/smart.json", "{\"variant\": \"$variant\", \"mode\": \"$mode\"}")?
+    thumb.rgb = .Some(rgb)
+    Cached { thumb, mode, variant }
+}
+
+/// (mode, variant) from smart.json.
+fn read_smart(cache: str) -> Option<(str, str)> needs { std.os.Libc } {
+    let v = (try std.json.Value.parse(read_opt("$cache/smart.json")?)).ok()?
+    .Some((v.get_view("mode")?.as_str()?, v.get_view("variant")?.as_str()?))
+}
+
+fn image_error(e: image.Error) -> Stop {
+    match e {
+        .Malformed => Stop.Fail { msg: "invalid image data" },
+        .Unsupported => Stop.Fail { msg: "unsupported image format" },
+        .PixelLimit { w, h } => Stop.Fail { msg: "image too large (${w}x${h})" },
+    }
+}
+
+fn decode_jpeg(jpg: [u8]) -> Rgb8 fails { Stop } {
+    let img = try { image.jpeg_decode_with(jpg, image.Caps {}, image.JpegOptions { conversion: .Scalar })? } catch { e => fail image_error(e) }
+    let px: Vec<u8> = Vec.with_capacity(img.pixels.len() / 4 * 3)
+    for i in 0..img.pixels.len() / 4 { px.push_bytes(img.pixels[i * 4..i * 4 + 3]) }
+    Rgb8 { w: img.w.to_u64(), h: img.h.to_u64(), px }
+}
+
+/// A thumbnail's pixels.
+pub fn read_jpeg(path: str) -> Rgb8 needs { std.os.Libc } fails { std.os.Errno, Stop } { decode_jpeg(read_bytes(path)?)? }
+
+fn thumbnail_of(wall: str) -> Rgb8 needs { Work } fails { std.os.Errno, Stop } {
+    match decode_file(wall, false)? { .Some(s) => s, .None => first_frame(wall, 0)?.small }
+}
+
+/// Decode a file without reading it all into memory if possible.
+fn decode_file(wall: str, helper: bool) -> Option<Rgb8> needs { Work } fails { std.os.Errno, Stop } {
+    let fd = std.os.open(wall, O_CLOEXEC, 0)?
+    defer std.os.close_quiet(move fd)
+    let mapped = map_file(fd, helper)?
+    let .Some(map) = move mapped else { return decode_small(read_bytes(wall)?, 0)? }
+    let small = try decode_small(map.view_of(), if helper { std.num.min(std.os.cpu_count() - 1, 7) } else { 0 })
+    let _ = try std.ReadMap.close(move map)
+    small?
+}
+
+/// Map a file, if that is safe while `fd` stays open. A mapped file that shrinks in the meantime kills the
+/// process with a SIGBUS, which only a `helper` can afford. So others first take a lease on the file, which
+/// makes anyone who opens it for writing wait. Where that isn't possible, they get `.None`.
+fn map_file(fd: std.os.Fd, helper: bool) -> Option<std.ReadMap> needs { Work } fails { std.os.Errno } {
+    // The kernel's note that someone waits would end the process too, unless it is a signal like SIGURG
+    let safe = helper || ((try Posix.fcntl(fd.borrow().raw_fd(), 10, 23)) is .Ok(_) && (try Posix.fcntl(fd.borrow().raw_fd(), 1024, 0)) is .Ok(_)) // F_SETSIG, F_SETLEASE to F_RDLCK
+    let size = std.sys.stat_size(fd.fstat()?).to_u64()
+    if safe && size > 0 { try fd.borrow().mmap_ro_fd(size) } else { .None }
+}
+
+/// An image's thumbnail, `.None` for a TIFF, which the image package can't decode.
+fn decode_small(bytes: [u8], helpers: u64) -> Option<Rgb8> needs { Work } fails { Stop } {
+    if is_tiff(bytes) { return .None }
+    if png_thumb(bytes) is .Some(s) { return .Some(s) }
+    if jpeg_thumb(bytes, helpers) is .Some(s) { return .Some(s) }
+    let img = try { image.decode(bytes, WALL_CAPS)? } catch { e => fail image_error(e) }
+    .Some(shrink(img.w.to_u64(), img.h.to_u64(), 4, img.pixels))
+}
+
+fn is_tiff(b: [u8]) -> bool { b.len() > 4 && (b[..4].eq(b"II*\0") || b[..4].eq(b"MM\0*")) }
+
+/// The size that fits in 128x128 with the closest aspect ratio, as Pillow's `thumbnail` picks it.
+fn thumb_size(w: u64, h: u64) -> (u64, u64) {
+    if w <= 128 && h <= 128 { return (w, h) }
+    let aspect = w.to_f64() / h.to_f64()
+    if aspect <= 1.0 {
+        let n = 128.0 * aspect
+        let up = (aspect - n.ceil() / 128.0).abs() < (aspect - n.floor() / 128.0).abs()
+        ((if up { n.ceil() } else { n.floor() }).max(1.0).to_u64(), 128)
+    } else {
+        let n = 128.0 / aspect
+        let off_down = if n.floor() == 0.0 { 0.0 } else { (aspect - 128.0 / n.floor()).abs() }
+        let up = (aspect - 128.0 / n.ceil()).abs() < off_down
+        (128, (if up { n.ceil() } else { n.floor() }).max(1.0).to_u64())
+    }
+}
+
+/// The source position of each of `to` samples: half a step in, then added up step by step like Pillow.
+fn samples(from: u64, to: u64) -> Vec<u64> {
+    let step = from.to_f64() / to.to_f64()
+    let at = step * 0.5
+    let out: Vec<u64> = Vec.with_capacity(to)
+    for _ in 0..to {
+        out.push(at.to_u64())
+        at += step
+    }
+    out
+}
+
+/// A nearest-neighbour thumbnail of packed pixels, `stride` bytes each and starting with RGB.
+fn shrink(w: u64, h: u64, stride: u64, raw: [u8]) -> Rgb8 {
+    let (tw, th) = thumb_size(w, h)
+    let xs = samples(w, tw)
+    let px: Vec<u8> = Vec.with_capacity(tw * th * 3)
+    for y in samples(h, th) {
+        for x in xs {
+            let at = (y * w + x) * stride
+            px.push_bytes(raw[at..at + 3])
+        }
+    }
+    Rgb8 { w: tw, h: th, px }
+}
+
+/// (mode, variant): light or dark after the average colour, and a variant as strong as the image's colours.
+fn smart(img: Rgb8) -> (str, str) {
+    let n = (img.w * img.h).to_f64()
+    let sum: [u64; 3] = [0; 3]
+    let rg = 0.0
+    let rg2 = 0.0
+    let yb = 0.0
+    let yb2 = 0.0
+    for i in 0..img.w * img.h {
+        for j in 0..3u64 { sum[j] += img.px[i * 3 + j].to_u64() }
+        let r = img.px[i * 3].to_f64()
+        let g = img.px[i * 3 + 1].to_f64()
+        let b = img.px[i * 3 + 2].to_f64()
+        let p = (r - g).abs()
+        let q = (0.5 * (r + g) - b).abs()
+        rg += p
+        rg2 += p * p
+        yb += q
+        yb2 += q * q
+    }
+    let mean_rg = rg / n
+    let mean_yb = yb / n
+    let std_rg = (rg2 / n - mean_rg * mean_rg).max(0.0).sqrt()
+    let std_yb = (yb2 / n - mean_yb * mean_yb).max(0.0).sqrt()
+    let colourfulness = std_rg.hypot(std_yb) + 0.3 * mean_rg.hypot(mean_yb)
+    let variant = if colourfulness < 10.0 { "neutral" } else if colourfulness < 20.0 { "content" } else { "tonalspot" }
+    let average: u32 = 0
+    for s in sum { average = average << 8 | (s.to_f64() / n).round().to_u32() }
+    (if Hct.of(average).tone > 60.0 { "light" } else { "dark" }, variant)
+}
+
+/// A video's first frame as a thumbnail, and its full size.
+struct Frame { w: u64, h: u64, small: Rgb8 }
+
+/// The single video track of an MP4.
+@derive(Copy)
+struct Track { w: u64, h: u64, avc: bool }
+
+/// How many shortcuts ffmpeg can try for a video's first frame. A single AVC track describes its decoder in the
+/// container, so one is not to look at later frames for that. H.264 decoders also hold a frame back until they
+/// have seen enough later ones or the end, so the other is to drop the packets after the first, except any shown
+/// before it. That still reads all of them, which only pays off when `all` of the file is read anyway.
+fn shortcuts(video: Option<Track>, all: bool) -> u64 {
+    match video { .Some(v) => if !v.avc { 0 } else if all { 2 } else { 1 }, .None => 0 }
+}
+
+/// Try with fewer shortcuts if ffmpeg did need more, or is too old for them.
+fn first_frame(wall: str, short: u64) -> Frame needs { Work } fails { std.os.Errno, Stop } {
+    for less in 0..short {
+        let quick: Option<Frame> = try finish_frame(start_frame(wall, short - less)?, false)
+        if quick is .Some(frame) { return frame.clone() }
+    }
+    finish_frame(start_frame(wall, 0)?, false)?
+}
+
+fn start_frame(wall: str, short: u64) -> std.sys.IoChild needs { std.sys.Process } fails { std.os.Errno } {
+    let argv: Vec<str> = ["ffmpeg"]
+    if short > 0 { argv.push("-nofind_stream_info") }
+    if short > 1 { for a in ["-bsf:v", "noise=drop=gt(n\\,0)*gte(pts\\,startpts)"] { argv.push(a.clone()) } }
+    // One decoder thread: with more, ffmpeg decodes frames past the first
+    for a in ["-loglevel", "error", "-threads", "1", "-i", wall.clone(), "-frames:v", "1", "-f", "image2pipe", "-c:v", "ppm", "-"] { argv.push(a.clone()) }
+    spawn(argv, Spawn { stdin: .Null, stdout: .Capture, stderr: if short > 0 { .Null } else { .Inherit } })?
+}
+
+/// The frame ffmpeg writes. It takes 10 to 30 ms to exit after that, so kill it once the last row that
+/// the thumbnail samples is in. Waiting for that takes a few ms too, so `leave` skips it, and a zombie
+/// stays until this process exits. A batch would pile them up.
+fn finish_frame(move child: std.sys.IoChild, leave: bool) -> Frame needs { Work } fails { std.os.Errno, Stop } {
+    let ppm = Ppm { w: 0, h: 0, rows: [], xs: [], px: [], skip: 0 }
+    let held = std.bytes.Bytes.with_capacity(65536)
+    let read: i32 = try {
+        while !ppm.whole() && child.read_stdout_some(mut held)? > 0 {
+            if held.len() >= 64 { ppm.take(mut held) }
+        }
+        0
+    } catch { std.sys.IoError { kind, .. } => io_code(kind) }
+    if read != 0 {
+        // It may be stuck writing what nobody reads any more
+        std.sys.IoChild.abort(move child)
+        fail std.os.Errno { code: read }
+    }
+    if ppm.whole() {
+        if leave {
+            let _ = std.sys.ProcSys.kill(child.pid().to_i32(), 9)
+            let_go(move child)
+        } else {
+            std.sys.IoChild.abort(move child)
+        }
+    } else {
+        if !succeeded(wait_child(move child)?) { fail Stop.Fail { msg: "ffmpeg failed" } }
+        ppm.take(mut held)
+        if ppm.w == 0 { fail Stop.Fail { msg: "expected P6 PPM from ffmpeg" } }
+        if !ppm.whole() { fail Stop.Fail { msg: "truncated PPM payload" } }
+    }
+    Frame { w: ppm.w, h: ppm.h, small: Rgb8 { w: ppm.xs.len(), h: ppm.rows.len(), px: ppm.px.clone() } }
+}
+
+/// A PPM's thumbnail, sampled as its bytes arrive.
+struct Ppm {
+    w: u64, // 0 until the header is known
+    h: u64,
+    rows: Vec<u64>, // The sampled rows and columns
+    xs: Vec<u64>,
+    px: Vec<u8>, // The samples so far
+    skip: u64, // Bytes to drop before the next sampled row
+}
+
+fn Ppm.whole(p: Ppm) -> bool { p.w > 0 && p.px.len() == p.xs.len() * p.rows.len() * 3 }
+
+/// Use up the bytes in `held`, except the start of a sampled row.
+fn Ppm.take(mut p: Ppm, mut held: std.bytes.Bytes) {
+    if p.w == 0 {
+        let .Some((w, h, at)) = ppm_head(held) else { return }
+        let (tw, th) = thumb_size(w, h)
+        p.w = w
+        p.h = h
+        p.rows = samples(h, th)
+        p.xs = samples(w, tw)
+        p.skip = at + p.rows[0] * w * 3
+    }
+    let row = p.w * 3
+    while !p.whole() {
+        let gone = std.num.min(p.skip, held.len())
+        held.consume(gone)
+        p.skip -= gone
+        if held.len() < row { return }
+        for x in p.xs { p.px.push_bytes(held.view_range(x * 3, x * 3 + 3)) }
+        let done = p.px.len() / (p.xs.len() * 3)
+        if done < p.rows.len() { p.skip = (p.rows[done] - p.rows[done - 1]) * row }
+    }
+}
+
+/// The size in a PPM's header and where its pixels start: `P6 <width> <height> 255`, each followed by one
+/// whitespace byte.
+fn ppm_head(b: [u8]) -> Option<(u64, u64, u64)> {
+    let at: u64 = 0
+    let magic = ppm_field(b, mut at)
+    let w = (try std.num.parse_u64(ppm_field(b, mut at))).ok()?
+    let h = (try std.num.parse_u64(ppm_field(b, mut at))).ok()?
+    if magic != "P6" || w == 0 || h == 0 || w > 65535 || h > 65535 || ppm_field(b, mut at) != "255" { return .None }
+    .Some((w, h, at))
+}
+
+fn ppm_field(b: [u8], mut at: u64) -> str {
+    let start = at
+    while at < b.len() && !is_space(b[at]) && at - start < 16 { at += 1 }
+    let end = at
+    if at < b.len() { at += 1 }
+    std.text.from_utf8_lossy(b[start..end])
+}
+
+// ---- MP4 headers ----
+
+/// Read `n` bytes at `at`, or answer `.None`.
+fn read_at(fd: std.os.Fd, at: u64, n: u64) -> Option<Vec<u8>> needs { std.os.Libc } {
+    let buf: Vec<u8> = Vec.filled(n, 0)
+    let got: u64 = 0
+    while got < n {
+        let k = (try fd.pread(mut buf[got..], at + got)).ok()?
+        if k == 0 { return .None }
+        got += k
+    }
+    .Some(buf)
+}
+
+fn be(b: [u8], at: u64, n: u64) -> u64 {
+    let x: u64 = 0
+    for i in 0..n { x = x << 8 | b[at + i].to_u64() }
+    x
+}
+
+/// Where the contents of the first box named `name` between `from` and `to` start and end.
+fn find_box(fd: std.os.Fd, from: u64, to: u64, name: [u8]) -> Option<(u64, u64)> needs { std.os.Libc } {
+    let at = from
+    while at + 8 <= to {
+        let head = read_at(fd, at, 8)?
+        let size = be(head, 0, 4)
+        let skip: u64 = 8
+        if size == 1 {
+            size = be(read_at(fd, at + 8, 8)?, 0, 8)
+            skip = 16
+        } else if size == 0 {
+            size = to - at
+        }
+        if size < skip || size > to - at { return .None }
+        if head[4..8].eq(name) { return .Some((at + skip, at + size)) }
+        at += size
+    }
+    .None
+}
+
+/// The only video track of an MP4. `.None` leaves anything unusual, such as several video tracks or
+/// changing resolutions, to ffmpeg, which picks the actual frame.
+fn probe_mp4(wall: str) -> Option<Track> needs { std.os.Libc } {
+    if !has_ext(wall, ["mp4", "mov"]) { return .None }
+    let fd = (try std.os.open(wall, O_CLOEXEC, 0)).ok()?
+    defer std.os.close_quiet(move fd)
+    let len = std.sys.stat_size((try std.os.stat_bytes(wall)).ok()?).to_u64()
+    let movie = find_box(fd, 0, len, b"moov")?
+    let found: Option<Track> = .None
+    let at = movie.0
+    while find_box(fd, at, movie.1, b"trak") is .Some(track) {
+        at = track.1
+        let media = find_box(fd, track.0, track.1, b"mdia")?
+        let handler = find_box(fd, media.0, media.1, b"hdlr")?
+        if !read_at(fd, handler.0 + 8, 4)?.eq(b"vide") { continue }
+        let info = find_box(fd, media.0, media.1, b"minf")?
+        let table = find_box(fd, info.0, info.1, b"stbl")?
+        let desc = find_box(fd, table.0, table.1, b"stsd")?
+        // Version and flags, entry count, then an entry: size, codec, 24 bytes, width and height
+        let entry = read_at(fd, desc.0, 44)?
+        let w = be(entry, 40, 2)
+        let h = be(entry, 42, 2)
+        if found is .Some(_) || be(entry, 4, 4) != 1 || w == 0 || h == 0 { return .None }
+        found = .Some(Track { w, h, avc: entry[12..16].eq(b"avc1") })
+    }
+    found
+}
+
+// ---- Commands ----
+
+/// The scheme a wallpaper would give, as JSON. Reads the current scheme without changing anything.
+fn preview(c_cache: str, cur: Scheme, wall: str, no_smart: bool, turns: Option<view std.sync.Semaphore>) -> str needs { Work } fails { Stop } {
+    let cached = cached_wall(c_cache, wall, check_wall(wall)?, turns)?
+    let mode = if no_smart { cur.mode.clone() } else { cached.mode.clone() }
+    let variant = if no_smart { cur.variant.clone() } else { cached.variant.clone() }
+    let colours = colours_for(c_cache, cached.thumb, variant, cur.flavour, mode)?
+    std.text.from_utf8_lossy(Scheme { name: "dynamic", flavour: cur.flavour.clone(), mode, variant, colours }.to_json())
+}
+
+/// Whether `png_thumb` or `jpeg_thumb` probably takes a file. Deep and interlaced PNGs need the image package.
+fn decodes_light(wall: str) -> bool needs { std.os.Libc } {
+    let .Ok(fd) = try std.os.open(wall, O_CLOEXEC, 0) else { return true }
+    let b: [u8; 29] = [0; 29]
+    let _ = try std.os.read(fd, mut b)
+    std.os.close_quiet(move fd)
+    (b[0] == 0xff && b[1] == 0xd8) || (b[1..4].eq(b"PNG") && b[24] == 8 && b[28] == 0)
+}
+
+/// One worker's previews: the index of each and its result.
+fn preview_lane(c_cache: str, cur: Scheme, walls: Vec<str>, no_smart: bool, next: std.sync.Atomic<u64>, turns: std.sync.Semaphore) -> Vec<(u64, Result<str, Stop>)> needs { Work } {
+    let out: Vec<(u64, Result<str, Stop>)> = []
+    while true {
+        let i = next.fetch_add(1, .Relaxed)
+        if i >= walls.len() { break }
+        let r = try preview(c_cache, cur, walls[i], no_smart, .Some(turns))
+        // Let the others finish what they started
+        if r is .Err(_) { next.store(walls.len(), .Relaxed) }
+        out.push((i, move r))
+    }
+    out
+}
+
+/// `wallpaper -p`: a line per wallpaper, in argument order, up to the first that fails.
+pub fn print_colours(mut c: Ctx, first: str, more: Vec<str>, no_smart: bool) needs { Sys, std.tasks.Tasks } fails { Stop } {
+    c.load_scheme()?
+    let walls: Vec<str> = [first.clone()]
+    walls.append_cloned(more)
+    if more.is_empty() {
+        c.print(preview(c.p.c_cache, c.cur, first, no_smart, .None)?)
+        return
+    }
+    let next = std.sync.Atomic.new(0u64)
+    // A worker for every two CPU threads, each claiming the next path as it finishes one. Most PNGs and JPEGs
+    // take less than 5 MB each to decode, but ffmpeg and the image package's decoders up to 70 MB, so at most 8
+    // do those at once.
+    let most = (std.os.cpu_count() + 1) / 2
+    let turns = std.sync.Semaphore.new(std.num.min(most, 8))
+    let workers: Vec<u64> = Vec.filled(std.num.min(walls.len(), most), 0)
+    let lanes = std.tasks.par_map_dynamic(workers, 1, { _ => preview_lane(c.p.c_cache, c.cur, walls, no_smart, next, turns) })
+    let done: Vec<(u64, Result<str, Stop>)> = []
+    for lane in move lanes { done.append_move(move lane) }
+    done.sort_by_key({ d => d.0 })
+    for d in done {
+        match d.1 {
+            .Ok(line) => c.print(line),
+            .Err(e) => fail e.clone(),
+        }
+    }
+}
+
+/// Make `file` the wallpaper, up to applying its colours. Returns its resolved path.
+pub fn set_wall(mut c: Ctx, file: str, no_smart: bool, move cached: Option<Cached>) -> str needs { Sys } fails { Stop } {
+    let .Some(wall) = canonical(file) else { fail Stop.Fail { msg: "\"$file\" is not a valid image or video" } }
+    let st = check_wall(wall)?
+    let found = match move cached { .Some(x) => x, .None => cached_wall(c.p.c_cache, wall, st, .None)? }
+    let dir = "${c.p.c_state}/wallpaper"
+    c.effects.push(.Text { path: "$dir/path.txt", text: wall.clone() })
+    c.effects.push(.Link { link: "$dir/current", target: wall.clone() })
+    c.effects.push(.Link { link: "$dir/thumbnail.jpg", target: found.thumb.path.clone() })
+    c.thumb = found.thumb.clone()
+    c.load_scheme()?
+    if c.cur.name == "dynamic" && !no_smart {
+        let _ = c.set_mode(found.mode)?
+        let _ = c.set_variant(found.variant)
+    }
+    c.update()?
+    wall
+}
+
+/// The smallest size a random wallpaper may have, from the smallest monitor.
+fn least_size(threshold: f64) -> (f64, f64) needs { Sys } fails { Stop } {
+    let got = try {
+        let monitors = hypr_json("monitors")?
+        if !monitors.is_array() { fail Stop.Fail { msg: "not a list" } }
+        (least(monitors, "width")?, least(monitors, "height")?)
+    } catch {
+        std.os.Errno { code } => fail no_size(errno_text(code)),
+        e => fail no_size(stop_text(e)),
+    }
+    (got.0 * threshold, got.1 * threshold)
+}
+
+fn no_size(why: str) -> Stop {
+    Stop.Fail { msg: "cannot get the monitor size from Hyprland ($why); use -n to skip the size filter" }
+}
+
+fn least(monitors: std.json.Value, key: str) -> f64 fails { Stop } {
+    let out: Option<i64> = .None
+    for i in 0..monitors.len() {
+        let m = monitors.at_view(i)
+        let v: Option<i64> = match m { .Some(x) => match x.get_view(key) { .Some(n) => n.as_i64(), .None => .None }, .None => .None }
+        let .Some(n) = v else { fail Stop.Fail { msg: "no $key" } }
+        out = .Some(match out { .Some(o) => std.num.min(o, n), .None => n })
+    }
+    let .Some(n) = out else { fail Stop.Fail { msg: "no $key" } }
+    n.to_f64()
+}
+
+/// Does a wallpaper reach the size? A video's cache is filled on the way and handed over.
+fn fits(c_cache: str, wall: str, least: (f64, f64)) -> Option<Option<Cached>> needs { Work } {
+    if !is_video(wall) {
+        let (w, h) = image_size(wall)?
+        return if w.to_f64() >= least.0 && h.to_f64() >= least.1 { .Some(.None) } else { .None }
+    }
+    let video = probe_mp4(wall)
+    let memo = memo_find("$c_cache/hashes", wall, (try std.os.stat_bytes(wall)).ok()?)
+    let early: Option<Frame> = .None
+    let hash = match memo.hash {
+        .Some(h) => h.clone(),
+        .None => {
+            // A rotation tag can swap the axes, so skip only what is too small both ways
+            if video is .Some(v) {
+                let w = v.w.to_f64()
+                let h = v.h.to_f64()
+                if !(w >= least.0 && h >= least.1) && !(h >= least.0 && w >= least.1) { return .None }
+            }
+            let (h, frame) = (try hash_and_decode(c_cache, wall, memo, video, true)).ok()?
+            early = move frame
+            h
+        }
+    }
+    let dir = "$c_cache/wallpapers/$hash"
+    let cached = (try fill_cache(dir, wall, move early)).ok()?
+    let size = saved_size("$dir/size.txt")
+    if size is .None {
+        // Older caches have no size.txt. Only this filter needs it, so add it here.
+        let frame = (try first_frame(wall, shortcuts(video, false))).ok()?
+        size = .Some((frame.w, frame.h))
+        let _ = (try atomic_write("$dir/size.txt", "${frame.w} ${frame.h}")).ok()?
+    }
+    let (w, h) = size?
+    if w.to_f64() >= least.0 && h.to_f64() >= least.1 { .Some(.Some(cached)) } else { .None }
+}
+
+fn saved_size(path: str) -> Option<(u64, u64)> needs { std.os.Libc } {
+    let text = read_opt(path)?
+    let at = (try std.text.find(text, " ")).ok()?
+    let w = (try std.num.parse_u64(text[..at])).ok()?
+    let h = (try std.num.parse_u64(text[at + 1..])).ok()?
+    if w > 0 && h > 0 { .Some((w, h)) } else { .None }
+}
+
+fn image_size(wall: str) -> Option<(u64, u64)> needs { Work } {
+    let fd = (try std.os.open(wall, O_CLOEXEC, 0)).ok()?
+    defer std.os.close_quiet(move fd)
+    // The header is mostly at the very start, and nearly always near it
+    let start: [u8; 4096] = [0; 4096]
+    let n = (try std.os.read(fd, mut start)).ok() ?? 0
+    if is_tiff(start) {
+        let frame = (try first_frame(wall, 0)).ok()?
+        return .Some((frame.w, frame.h))
+    }
+    if image.probe(start[..n], WALL_CAPS) is .Some(h) { return .Some((h.w.to_u64(), h.h.to_u64())) }
+    let head: Vec<u8> = Vec.filled(65536, 0)
+    n = (try fd.pread(mut head, 0)).ok() ?? 0
+    if image.probe(head[..n], WALL_CAPS) is .Some(h) { return .Some((h.w.to_u64(), h.h.to_u64())) }
+    let h = image.probe((try read_bytes(wall)).ok()?, WALL_CAPS)?
+    .Some((h.w.to_u64(), h.h.to_u64()))
+}
+
+/// Every wallpaper under `dir`. Symlinked files count, symlinked directories aren't entered.
+fn find_walls(dir: str, mut walls: Vec<str>) needs { std.os.Libc } {
+    let .Ok(entries) = try std.os.list_dir(dir) else { return }
+    for e in entries {
+        let path = std.path.join(dir, e.name)
+        if e.kind is .Dir { find_walls(path, mut walls) } else if has_wall_ext(path) && entry_is(dir, e, false) { walls.push(path) }
+    }
+}
+
+pub fn random_wall(mut c: Ctx, dir: str, no_filter: bool, threshold: f64, no_smart: bool) -> str needs { Sys } fails { Stop } {
+    let walls: Vec<str> = []
+    let filter: Option<(f64, f64)> = .None
+    if is_dir(dir) {
+        find_walls(clean_path(dir), mut walls)
+        if !no_filter { filter = .Some(least_size(threshold)?) }
+    }
+    let last = try { read_bytes("${c.p.c_state}/wallpaper/path.txt")?.to_str()? } catch {
+        std.os.Errno { code } if code == std.os.ENOENT => "",
+        std.os.Errno { code } => fail Stop.Fail { msg: "cannot read the current wallpaper: ${errno_text(code)}" },
+        std.Malformed { .. } => fail Stop.Fail { msg: "cannot read the current wallpaper: stream did not contain valid UTF-8" },
+    }
+    // Draw until one fits, so that only the wallpapers drawn are measured. The first that fits is still
+    // a uniform pick among all that do.
+    let current = ""
+    while !walls.is_empty() {
+        let wall = walls.swap_remove(rand_below(walls.len())) ?? ""
+        if wall == last {
+            current = wall
+            continue
+        }
+        let ok: Option<Option<Cached>> = match filter { .Some(least) => fits(c.p.c_cache, wall, least), .None => .Some(.None) }
+        if move ok is .Some(cached) { return set_wall(mut c, wall, no_smart, cached)? }
+    }
+    let only = current != "" && (match filter { .Some(least) => fits(c.p.c_cache, current, least) is .Some(_), .None => true })
+    fail Stop.Fail { msg: if only { "Cannot choose from an empty sequence" } else { "No valid wallpapers found" } }
+}

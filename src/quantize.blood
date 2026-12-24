@@ -1,0 +1,414 @@
+/// An image's 128 main colours: Wu's quantizer, refined by weighted k-means. Ported from the
+/// material-colors crate 0.5.0 (see ../material-colors.LICENSE).
+namespace bygones
+
+const COLOURS: u64 = 128
+/// Cells per axis of Wu's histogram: 32, plus a zero border
+const SIDE: u64 = 33
+
+/// A colour's share of the image.
+@derive(Copy)
+pub struct Share { pub rgb: u32, pub count: u32 }
+
+/// Running sums over the histogram: pixels, red, green, blue, and squared length.
+struct Moments { w: Vec<i64>, r: Vec<i64>, g: Vec<i64>, b: Vec<i64>, sq: Vec<f64> }
+
+/// A box of cells: each axis' start (exclusive) and end.
+@derive(Copy)
+struct Cube { lo: [u64; 3], hi: [u64; 3] }
+
+@overflow(wrap)
+fn cell(r: u64, g: u64, b: u64) -> u64 { (r * SIDE + g) * SIDE + b }
+
+fn Moments.of(counts: Map<u32, u32>) -> Moments {
+    let n = SIDE * SIDE * SIDE
+    let m = Moments { w: Vec.filled(n, 0), r: Vec.filled(n, 0), g: Vec.filled(n, 0), b: Vec.filled(n, 0), sq: Vec.filled(n, 0.0) }
+    counts.for_each { rgb, count =>
+        let r = channel(rgb, 16).to_i64()
+        let g = channel(rgb, 8).to_i64()
+        let b = channel(rgb, 0).to_i64()
+        let k = count.to_i64()
+        let at = cell((r / 8 + 1).to_u64(), (g / 8 + 1).to_u64(), (b / 8 + 1).to_u64())
+        m.w[at] += k
+        m.r[at] += r * k
+        m.g[at] += g * k
+        m.b[at] += b * k
+        m.sq[at] += (k * (r * r + g * g + b * b)).to_f64()
+    }
+    m.add_up()
+    m
+}
+
+/// Turn each cell into the sum of all cells up to it. An image's sums are far from overflowing.
+@overflow(wrap)
+fn Moments.add_up(mut m: Moments) {
+    for r in 1..SIDE {
+        let area: [[i64; 4]; 33] = [[0; 4]; 33]
+        let area_sq: [f64; 33] = [0.0; 33]
+        for g in 1..SIDE {
+            let line: [i64; 4] = [0; 4]
+            let line_sq: f64 = 0.0
+            for b in 1..SIDE {
+                let at = cell(r, g, b)
+                let above = cell(r - 1, g, b)
+                line[0] += m.w[at]
+                line[1] += m.r[at]
+                line[2] += m.g[at]
+                line[3] += m.b[at]
+                line_sq += m.sq[at]
+                for i in 0..4u64 { area[b][i] += line[i] }
+                area_sq[b] += line_sq
+                m.w[at] = m.w[above] + area[b][0]
+                m.r[at] = m.r[above] + area[b][1]
+                m.g[at] = m.g[above] + area[b][2]
+                m.b[at] = m.b[above] + area[b][3]
+                m.sq[at] = m.sq[above] + area_sq[b]
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+fn volume(c: Cube, m: [i64]) -> i64 { face(c, m, 0, c.hi[0]) - face(c, m, 0, c.lo[0]) }
+
+/// The sum up to `at` along `axis`, within the box on the other two.
+@overflow(wrap)
+fn face(c: Cube, m: [i64], axis: u64, at: u64) -> i64 {
+    let lo = c.lo
+    let hi = c.hi
+    if axis == 0 { m[cell(at, hi[1], hi[2])] - m[cell(at, hi[1], lo[2])] - m[cell(at, lo[1], hi[2])] + m[cell(at, lo[1], lo[2])] }
+    else if axis == 1 { m[cell(hi[0], at, hi[2])] - m[cell(hi[0], at, lo[2])] - m[cell(lo[0], at, hi[2])] + m[cell(lo[0], at, lo[2])] }
+    else { m[cell(hi[0], hi[1], at)] - m[cell(hi[0], lo[1], at)] - m[cell(lo[0], hi[1], at)] + m[cell(lo[0], lo[1], at)] }
+}
+
+fn Cube.cells(c: Cube) -> u64 { (c.hi[0] - c.lo[0]) * (c.hi[1] - c.lo[1]) * (c.hi[2] - c.lo[2]) }
+
+fn squares(r: f64, g: f64, b: f64) -> f64 { fma(b, b, fma(r, r, g * g)) }
+
+@overflow(wrap)
+fn Moments.variance(m: Moments, c: Cube) -> f64 {
+    if c.cells() <= 1 { return 0.0 }
+    let q = m.sq
+    let lo = c.lo
+    let hi = c.hi
+    let xx = q[cell(hi[0], hi[1], hi[2])] - q[cell(hi[0], hi[1], lo[2])] - q[cell(hi[0], lo[1], hi[2])] + q[cell(hi[0], lo[1], lo[2])]
+        - q[cell(lo[0], hi[1], hi[2])] + q[cell(lo[0], hi[1], lo[2])] + q[cell(lo[0], lo[1], hi[2])] - q[cell(lo[0], lo[1], lo[2])]
+    xx - squares(volume(c, m.r).to_f64(), volume(c, m.g).to_f64(), volume(c, m.b).to_f64()) / volume(c, m.w).to_f64()
+}
+
+/// Where along `axis` to cut the box so that both halves are most uniform, 0 for nowhere, and how
+/// uniform that makes them.
+@overflow(wrap)
+fn Moments.best_cut(m: Moments, c: Cube, axis: u64, whole: [f64; 4]) -> (u64, f64) {
+    let base: [i64; 4] = [face(c, m.w, axis, c.lo[axis]), face(c, m.r, axis, c.lo[axis]), face(c, m.g, axis, c.lo[axis]), face(c, m.b, axis, c.lo[axis])]
+    let best: f64 = 0.0
+    let cut: u64 = 0
+    for i in c.lo[axis] + 1..c.hi[axis] {
+        let w = (face(c, m.w, axis, i) - base[0]).to_f64()
+        if w == 0.0 || whole[0] - w == 0.0 { continue }
+        let r = (face(c, m.r, axis, i) - base[1]).to_f64()
+        let g = (face(c, m.g, axis, i) - base[2]).to_f64()
+        let b = (face(c, m.b, axis, i) - base[3]).to_f64()
+        let score = squares(r, g, b) / w + squares(whole[1] - r, whole[2] - g, whole[3] - b) / (whole[0] - w)
+        if score > best {
+            best = score
+            cut = i
+        }
+    }
+    (cut, best)
+}
+
+/// Shrink `c` to one half and return the other, if it can be cut.
+fn Moments.cut(m: Moments, mut c: Cube) -> Option<Cube> {
+    let whole: [f64; 4] = [volume(c, m.w).to_f64(), volume(c, m.r).to_f64(), volume(c, m.g).to_f64(), volume(c, m.b).to_f64()]
+    let r = m.best_cut(c, 0, whole)
+    let g = m.best_cut(c, 1, whole)
+    let b = m.best_cut(c, 2, whole)
+    let axis: u64 = if r.1 >= g.1 && r.1 >= b.1 { 0 } else if g.1 >= b.1 { 1 } else { 2 }
+    let at = if axis == 0 { r.0 } else if axis == 1 { g.0 } else { b.0 }
+    if at == 0 { return .None }
+    let rest = c
+    c.hi[axis] = at
+    rest.lo[axis] = at
+    .Some(rest)
+}
+
+/// Up to 128 colours, each the average of a box of similar ones.
+@inline(never)
+fn wu(counts: Map<u32, u32>) -> Vec<u32> {
+    let m = Moments.of(counts)
+    let cubes: Vec<Cube> = [Cube { lo: [0; 3], hi: [SIDE - 1; 3] }]
+    let variance: Vec<f64> = [0.0]
+    let next: u64 = 0
+    while cubes.len() < COLOURS {
+        let c = cubes[next]
+        if m.cut(mut c) is .Some(rest) {
+            cubes[next] = c
+            cubes.push(rest)
+            variance[next] = m.variance(c)
+            variance.push(m.variance(rest))
+        } else {
+            variance[next] = 0.0
+        }
+        next = 0
+        for i in 1..variance.len() { if variance[i] > variance[next] { next = i } }
+        if variance[next] <= 0.0 { break }
+    }
+    let out: Vec<u32> = []
+    for c in cubes {
+        let w = volume(c, m.w)
+        if w <= 0 { continue }
+        let rgb = (volume(c, m.r) / w).to_u32() << 16 | (volume(c, m.g) / w).to_u32() << 8 | (volume(c, m.b) / w).to_u32()
+        if !out.contains(rgb) { out.push(rgb) }
+    }
+    out
+}
+
+/// Java's `Random`, as the crate seeds missing clusters.
+fn next_index(mut state: u64, n: u64) -> u64 {
+    while true {
+        state = state.wrapping_mul(0x5DEECE66D).wrapping_add(0xB) & 0xffff_ffff_ffff
+        let bits = state >> 17
+        if n & (n - 1) == 0 { return (n * bits) >> 31 }
+        // The crate retries unless this is positive and fits an i32
+        let sum = bits + bits % n + 2
+        if sum > n && sum - n <= 0x8000_0000 { return bits % n }
+    }
+    0
+}
+
+fn distance(p: Lab, q: Lab) -> f64 { fma(p.b - q.b, p.b - q.b, fma(p.l - q.l, p.l - q.l, (p.a - q.a) * (p.a - q.a))) }
+
+/// A distinct colour in the image.
+@derive(Copy)
+struct Point { at: Lab, count: u32, cluster: u32 }
+
+/// The image's main colours with their populations. `px` is packed RGB.
+pub fn quantize(px: [u8]) -> Vec<Share> {
+    let counts: Map<u32, u32> = Map.with_capacity(px.len() / 3)
+    for i in 0..px.len() / 3 {
+        let rgb = px[i * 3].to_u32() << 16 | px[i * 3 + 1].to_u32() << 8 | px[i * 3 + 2].to_u32()
+        let _ = counts.update_or_insert(rgb, { => 1 }, { mut n => n += 1 })
+    }
+    let n = std.num.min(counts.len(), COLOURS)
+    let points: Vec<Point> = Vec.with_capacity(counts.len())
+    counts.for_each { rgb, count =>
+        points.push(Point { at: lab_of(rgb), count, cluster: (points.len() % n).to_u32() })
+    }
+
+    let centers: Vec<Lab> = []
+    for rgb in wu(counts) { centers.push(lab_of(rgb)) }
+    if centers.len() < n {
+        let taken: Vec<u64> = []
+        let state: u64 = 0x42688 ^ 0x5DEECE66D
+        while centers.len() + taken.len() < n {
+            let at = next_index(mut state, points.len())
+            if !taken.contains(at) { taken.push(at) }
+        }
+        for at in taken { centers.push(points[at].at) }
+    }
+
+    let totals = refine(mut centers, mut points)
+    let out: Vec<Share> = []
+    for i in 0..n {
+        let rgb = centers[i].rgb()
+        if totals[i] > 0 && !out.any({ s => s.rgb == rgb }) { out.push(Share { rgb, count: totals[i] }) }
+    }
+    out
+}
+
+fn lab_of(rgb: u32) -> Lab { Lab.from_linear(linear_of(rgb)) }
+
+/// The centers by component, with far away ones after the last.
+struct Centers { l: [f64; 128], a: [f64; 128], b: [f64; 128] }
+
+const FAR: f64 = 1.0e15
+
+fn Centers.of(from: [Lab]) -> Centers {
+    let c = Centers { l: [FAR; 128], a: [FAR; 128], b: [FAR; 128] }
+    for i in 0..from.len() {
+        c.l[i] = from[i].l
+        c.a[i] = from[i].a
+        c.b[i] = from[i].b
+    }
+    c
+}
+
+/// The distances from a point to the four centers from `j`.
+@inline
+fn Centers.apart(c: Centers, l: simd<f64, 4>, a: simd<f64, 4>, b: simd<f64, 4>, j: u64) -> simd<f64, 4> {
+    let dl = l - std.simd.f64x4.load_slice(c.l, j)
+    let da = a - std.simd.f64x4.load_slice(c.a, j)
+    let db = b - std.simd.f64x4.load_slice(c.b, j)
+    std.simd.f64x4.fma(db, db, std.simd.f64x4.fma(dl, dl, da * da))
+}
+
+/// The distances from one center to the others, leaving itself out.
+fn Centers.row(c: Centers, own: u64, mut row: [f64]) {
+    let l = std.simd.f64x4.splat(c.l[own])
+    let a = std.simd.f64x4.splat(c.a[own])
+    let b = std.simd.f64x4.splat(c.b[own])
+    let j: u64 = 0
+    while j < COLOURS {
+        std.simd.f64x4.store_slice(c.apart(l, a, b, j), mut row, j)
+        j += 4
+    }
+    row[own] = FAR * FAR
+}
+
+/// How many of the distances, a multiple of four, are under `limit`.
+@inline @overflow(wrap)
+fn under(row: [f64], limit: f64) -> u64 {
+    let limits = std.simd.f64x4.splat(limit)
+    let count: u32 = 0
+    let j: u64 = 0
+    while j < row.len() {
+        count += (std.simd.f64x4.load_slice(row, j) < limits).bitmask().popcount()
+        j += 4
+    }
+    count.to_u64()
+}
+
+/// Collect the distances under `cutoff`, in no order and padded to a multiple of four. Returns how many.
+@overflow(wrap)
+fn collect(row: [f64], cutoff: f64, mut out: [f64]) -> u64 {
+    let len: u64 = 0
+    let j: u64 = 0
+    while j < row.len() {
+        let mask = (std.simd.f64x4.load_slice(row, j) < std.simd.f64x4.splat(cutoff)).bitmask()
+        while mask != 0 {
+            out[len] = row[j + mask.trailing_zeros().to_u64()]
+            len += 1
+            mask = mask & (mask - 1)
+        }
+        j += 4
+    }
+    while len % 4 != 0 {
+        out[len] = FAR * FAR
+        len += 1
+    }
+    len
+}
+
+/// Weighted k-means, up to ten rounds. Returns each cluster's population.
+///
+/// The crate compares a point only with the first `k` centers, where `k` is how many entries of its
+/// center's row of distances are under four times its own. The row is sorted in place each round, so its
+/// diagonal, which isn't set again, holds whatever the last sort left there. Counting gives the same `k`
+/// without the sorts, and the diagonal only matters when center `k` would be the nearest.
+@inline(never)
+@overflow(wrap)
+fn refine(mut centers: Vec<Lab>, mut points: Vec<Point>) -> Vec<u32> {
+    let n = centers.len()
+    let totals: [u32; 128] = [0; 128]
+    let rows: Vec<f64> = Vec.filled(COLOURS * COLOURS, 0.0)
+    // Counting in a short list is quicker. A cutoff of three times what its points need on average keeps
+    // it short and nearly always enough. The first round looks at most centers, so it has none.
+    let close: Vec<f64> = Vec.filled(COLOURS * COLOURS, 0.0)
+    let lens: [u64; 128] = [0; 128]
+    let cutoffs: [f64; 128] = [0.0; 128]
+    let spread: [f64; 128] = [0.0; 128]
+    let sizes: [f64; 128] = [0.0; 128]
+    // The centers of every round
+    let past: Vec<Centers> = []
+    let first = std.simd.f64x4.from_array([0.0, 1.0, 2.0, 3.0])
+    let four = std.simd.f64x4.splat(4.0)
+    for round in 0..10u64 {
+        let c = Centers.of(centers)
+        past.push(c.clone())
+        for i in 0..n {
+            let at = i * COLOURS
+            c.row(i, mut rows[at..at + COLOURS])
+            if round > 0 {
+                cutoffs[i] = 12.0 * spread[i] / sizes[i].max(1.0)
+                lens[i] = collect(rows[at..at + COLOURS], cutoffs[i], mut close[at..at + COLOURS])
+            }
+        }
+        spread = [0.0; 128]
+        sizes = [0.0; 128]
+        totals = [0; 128]
+        let moved = false
+        let sums: [Lab; 128] = [Lab { l: 0.0, a: 0.0, b: 0.0 }; 128]
+        for k in 0..points.len() {
+            let p = points[k]
+            let own = p.cluster.to_u64() & 127
+            let best = distance(p.at, Lab { l: c.l[own], a: c.a[own], b: c.b[own] })
+            let limit = 4.0 * best
+            let row = own * COLOURS
+            let count = if limit <= cutoffs[own] { under(close[row..row + lens[own]], limit) } else { under(rows[row..row + COLOURS], limit) }
+            // The first eight cover most points. A lane from `count` on never wins, and ties go to the
+            // lowest index.
+            let l = std.simd.f64x4.splat(p.at.l)
+            let a = std.simd.f64x4.splat(p.at.a)
+            let b = std.simd.f64x4.splat(p.at.b)
+            let start = std.simd.f64x4.splat(best)
+            let last = std.simd.f64x4.splat(count.to_f64())
+            let least = start
+            let index = first
+            let ids = first
+            let j: u64 = 0
+            while true {
+                let d = std.simd.f64x4.select(ids < last, c.apart(l, a, b, j), start)
+                let closer = d < least
+                least = std.simd.f64x4.select(closer, d, least)
+                index = std.simd.f64x4.select(closer, ids, index)
+                ids = ids + four
+                j += 4
+                if j >= 8 && j >= count { break }
+            }
+            let at = own
+            if (least < start).bitmask() != 0 {
+                let ds = std.simd.f64x4.to_array(least)
+                let js = std.simd.f64x4.to_array(index)
+                let to = 0.0
+                for i in 0..4u64 {
+                    if ds[i] < best || (ds[i] == best && at != own && js[i] < to) {
+                        best = ds[i]
+                        to = js[i]
+                        at = COLOURS
+                    }
+                }
+                at = to.to_u64() & 127
+            }
+            // The diagonal may let it look at one more
+            let more = count & 127
+            let d = distance(p.at, Lab { l: c.l[more], a: c.a[more], b: c.b[more] })
+            if d < best && count < n && diagonal_under(past, own, limit) {
+                best = d
+                at = count
+            }
+            if at != own {
+                points[k].cluster = at.to_u32()
+                moved = true
+            }
+            spread[at] += best
+            sizes[at] += 1.0
+            // Added up in pixel order, so that the sums round as the crate's do
+            let w = p.count.to_f64()
+            sums[at].l += p.at.l * w
+            sums[at].a += p.at.a * w
+            sums[at].b += p.at.b * w
+            totals[at] += p.count
+        }
+        if !moved && round > 0 { break }
+        for i in 0..n {
+            let w = std.num.max(totals[i], 1).to_f64()
+            centers[i] = Lab { l: sums[i].l / w, a: sums[i].a / w, b: sums[i].b / w }
+        }
+    }
+    totals[..].to_vec()
+}
+
+/// Is what earlier sorts left on a row's diagonal under `limit`? Each sort left the row's entry number
+/// `own`, which is under it when more than `own` entries are, the diagonal before that among them.
+fn diagonal_under(past: Vec<Centers>, own: u64, limit: f64) -> bool {
+    let round = past.len() - 1
+    let row: [f64; 128] = [0.0; 128]
+    while round > 0 {
+        round -= 1
+        past[round].row(own, mut row)
+        let count = under(row, limit)
+        if count != own { return count > own }
+    }
+    limit > 0.0
+}

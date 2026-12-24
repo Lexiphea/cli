@@ -1,0 +1,429 @@
+/// Google's HCT colour space (CAM16 hue and chroma, L* tone), ported from the material-colors crate
+/// 0.5.0 (see ../material-colors.LICENSE). Operations keep the crate's order and fused
+/// multiply-adds, so that results round the same way.
+namespace bygones
+
+/// `a * b + c`, rounded once.
+fn fma(a: f64, b: f64, c: f64) -> f64 { std.f64.fma(a, b, c) }
+
+const PI: f64 = 3.141592653589793
+
+fn radians(d: f64) -> f64 { d * (PI / 180.0) }
+
+fn degrees(r: f64) -> f64 { r * (180.0 / PI) }
+
+/// An angle in degrees, brought into `0..360`.
+fn wrap(d: f64) -> f64 {
+    let r = d % 360.0
+    if r < 0.0 { r + 360.0 } else { r }
+}
+
+fn sign(x: f64) -> f64 { if x < 0.0 { -1.0 } else if x == 0.0 { 0.0 } else { 1.0 } }
+
+/// `m` applied to a column vector.
+fn transform(v: [f64; 3], m: [[f64; 3]; 3]) -> [f64; 3] {
+    [
+        fma(v[2], m[0][2], fma(v[0], m[0][0], v[1] * m[0][1])),
+        fma(v[2], m[1][2], fma(v[0], m[1][0], v[1] * m[1][1])),
+        fma(v[2], m[2][2], fma(v[0], m[2][0], v[1] * m[2][1])),
+    ]
+}
+
+const SRGB_TO_XYZ: [[f64; 3]; 3] = [
+    [0.41233895, 0.35762064, 0.18051042],
+    [0.2126, 0.7152, 0.0722],
+    [0.01932141, 0.11916382, 0.95034478],
+]
+const XYZ_TO_SRGB: [[f64; 3]; 3] = [
+    [3.2413774792388685, -1.5376652402851851, -0.49885366846268053],
+    [-0.9691452513005321, 1.8758853451067872, 0.04156585616912061],
+    [0.05562093689691305, -0.20395524564742123, 1.0571799111220335],
+]
+const WHITE: [f64; 3] = [95.047, 100.0, 108.883]
+
+// The standard sRGB viewing conditions, as the crate computes them
+const VC_N: f64 = 0.18418651851244416
+const VC_AW: f64 = 29.980997194447337
+const VC_NBB: f64 = 1.0169191804458755
+const VC_C: f64 = 0.69
+const VC_RGB_D: [f64; 3] = [1.02117770275752, 0.9863077294280124, 0.9339605082802299]
+const VC_FL: f64 = 0.3884814537800353
+const VC_FL_ROOT: f64 = 0.7894826179304937
+const VC_Z: f64 = 1.909169568483652
+/// `(1.64 - 0.29^n)^0.73`
+const VC_T: f64 = 0.8834525670408592
+
+/// Each channel value's linear light, 0 to 100.
+const LINEAR: [f64; 256] = linear_table()
+
+fn linear_table() -> [f64; 256] {
+    let out: [f64; 256] = [0.0; 256]
+    for i in 0..256u64 {
+        let n = i.to_f64() / 255.0
+        out[i] = if n <= 0.040449936 { n / 12.92 * 100.0 } else { ((n + 0.055) / 1.055).pow(2.4) * 100.0 }
+    }
+    out
+}
+
+pub fn linearized(c: u8) -> f64 { LINEAR[c] }
+
+/// A channel, 0 to 255 but not rounded, from its linear light.
+fn true_delinearized(c: f64) -> f64 {
+    let n = c / 100.0
+    let d = if n <= 0.0031308 { n * 12.92 } else { fma(1.055, n.pow(1.0 / 2.4), -0.055) }
+    d * 255.0
+}
+
+fn delinearized(c: f64) -> u32 { true_delinearized(c).round().clamp(0.0, 255.0).to_u32() }
+
+const LAB_E: f64 = 216.0 / 24389.0
+const LAB_KAPPA: f64 = 24389.0 / 27.0
+
+fn lab_f(t: f64) -> f64 { if t > LAB_E { t.cbrt() } else { fma(LAB_KAPPA, t, 16.0) / 116.0 } }
+
+/// `lab_f` of three values at once. The cube roots take the same steps as `std.f64.cbrt`, so that they
+/// round the same.
+@overflow(wrap)
+fn lab_f3(t: [f64; 4]) -> [f64; 4] {
+    let x = std.simd.f64x4.from_array(t)
+    let y = std.simd.f64x4.from_array([cbrt_seed(t[0]), cbrt_seed(t[1]), cbrt_seed(t[2]), 1.0])
+    let third = std.simd.f64x4.splat(0.333_333_333_333_333_3)
+    for _ in 0..4u64 { y = y + (x / (y * y) - y) * third }
+    let low = std.simd.f64x4.fma(std.simd.f64x4.splat(LAB_KAPPA), x, std.simd.f64x4.splat(16.0)) / std.simd.f64x4.splat(116.0)
+    std.simd.f64x4.to_array(std.simd.f64x4.select(x > std.simd.f64x4.splat(LAB_E), y, low))
+}
+
+@inline @overflow(wrap)
+fn cbrt_seed(x: f64) -> f64 { std.f64.from_bits(x.to_bits() / 3 + 0x2aa0_0000_0000_0000) }
+
+fn lab_invf(ft: f64) -> f64 {
+    let ft3 = ft * ft * ft
+    if ft3 > LAB_E { ft3 } else { (116.0 * ft - 16.0) / LAB_KAPPA }
+}
+
+pub fn y_from_tone(tone: f64) -> f64 { 100.0 * lab_invf((tone + 16.0) / 116.0) }
+
+pub fn tone_from_y(y: f64) -> f64 { fma(lab_f(y / 100.0), 116.0, -16.0) }
+
+/// Colours are packed as 0xRRGGBB.
+pub fn channel(rgb: u32, shift: u32) -> u8 { ((rgb >> shift) & 255).to_u8() }
+
+fn pack(linear: [f64; 3]) -> u32 { delinearized(linear[0]) << 16 | delinearized(linear[1]) << 8 | delinearized(linear[2]) }
+
+fn linear_of(rgb: u32) -> [f64; 3] { [linearized(channel(rgb, 16)), linearized(channel(rgb, 8)), linearized(channel(rgb, 0))] }
+
+fn rgb_from_xyz(xyz: [f64; 3]) -> u32 { pack(transform(xyz, XYZ_TO_SRGB)) }
+
+@derive(Copy)
+pub struct Lab { pub l: f64, pub a: f64, pub b: f64 }
+
+pub fn Lab.from_linear(linear: [f64; 3]) -> Lab {
+    let xyz = transform(linear, SRGB_TO_XYZ)
+    let f = lab_f3([xyz[0] / WHITE[0], xyz[1] / WHITE[1], xyz[2] / WHITE[2], 1.0])
+    Lab { l: fma(116.0, f[1], -16.0), a: 500.0 * (f[0] - f[1]), b: 200.0 * (f[1] - f[2]) }
+}
+
+pub fn Lab.rgb(c: Lab) -> u32 {
+    let fy = (c.l + 16.0) / 116.0
+    let fx = c.a / 500.0 + fy
+    let fz = fy - c.b / 200.0
+    rgb_from_xyz([lab_invf(fx) * WHITE[0], lab_invf(fy) * WHITE[1], lab_invf(fz) * WHITE[2]])
+}
+
+/// The CAM16 dimensions this program uses, and the luminance.
+@derive(Copy)
+struct Cam { hue: f64, chroma: f64, lightness: f64, y: f64 }
+
+/// A colour in CAM16-UCS, where it can be mixed with others.
+@derive(Copy)
+struct Ucs { j: f64, a: f64, b: f64 }
+
+/// CAM16's cone response compression, `x` already scaled by the luminance.
+fn compress(x: f64) -> f64 {
+    let af = x.abs().pow(0.42)
+    sign(x) * 400.0 * af / (af + 27.13)
+}
+
+fn Cam.of(linear: [f64; 3]) -> Cam {
+    let xyz = transform(linear, SRGB_TO_XYZ)
+    let x = xyz[0]
+    let y = xyz[1]
+    let z = xyz[2]
+    let r_d = VC_RGB_D[0] * fma(0.051461, -z, fma(0.401288, x, 0.650173 * y))
+    let g_d = VC_RGB_D[1] * fma(0.045854, z, fma(-0.250268, x, 1.204414 * y))
+    let b_d = VC_RGB_D[2] * fma(0.953127, z, fma(-0.002079, x, 0.048952 * y))
+    let r_af = (VC_FL * r_d.abs() / 100.0).pow(0.42)
+    let g_af = (VC_FL * g_d.abs() / 100.0).pow(0.42)
+    let b_af = (VC_FL * b_d.abs() / 100.0).pow(0.42)
+    let r_a = sign(r_d) * 400.0 * r_af / (r_af + 27.13)
+    let g_a = sign(g_d) * 400.0 * g_af / (g_af + 27.13)
+    let b_a = sign(b_d) * 400.0 * b_af / (b_af + 27.13)
+    let a = (fma(11.0, r_a, -12.0 * g_a) + b_a) / 11.0
+    let b = fma(2.0, -b_a, r_a + g_a) / 9.0
+    let u = fma(21.0, b_a, fma(20.0, r_a, 20.0 * g_a)) / 20.0
+    let p2 = (fma(40.0, r_a, 20.0 * g_a) + b_a) / 20.0
+    let at = degrees(b.atan2(a))
+    let hue = if at < 0.0 { at + 360.0 } else if at >= 360.0 { at - 360.0 } else { at }
+    let lightness = 100.0 * (p2 * VC_NBB / VC_AW).pow(VC_C * VC_Z)
+    let hue_prime = if hue < 20.14 { hue + 360.0 } else { hue }
+    let e_hue = 0.25 * ((radians(hue_prime) + 2.0).cos() + 3.8)
+    let p1 = 50000.0 / 13.0 * e_hue * VC_NBB
+    let t = p1 * a.hypot(b) / (u + 0.305)
+    let chroma = t.pow(0.9) * VC_T * (lightness / 100.0).sqrt()
+    Cam { hue, chroma, lightness, y }
+}
+
+fn Ucs.of(rgb: u32) -> Ucs {
+    let cam = Cam.of(linear_of(rgb))
+    let mstar = (0.0228 * (cam.chroma * VC_FL_ROOT)).log1p() / 0.0228
+    let h = radians(cam.hue)
+    Ucs { j: fma(100.0, 0.007, 1.0) * cam.lightness / fma(0.007, cam.lightness, 1.0), a: mstar * h.cos(), b: mstar * h.sin() }
+}
+
+/// Linear light before chromatic adaptation is undone, for CAM16 correlates.
+fn cone_responses(p2: f64, gamma: f64, h_cos: f64, h_sin: f64) -> [f64; 3] {
+    let a = gamma * h_cos
+    let b = gamma * h_sin
+    [
+        fma(288.0, b, fma(460.0, p2, 451.0 * a)) / 1403.0,
+        fma(261.0, -b, fma(460.0, p2, -891.0 * a)) / 1403.0,
+        fma(6300.0, -b, fma(460.0, p2, -220.0 * a)) / 1403.0,
+    ]
+}
+
+/// The colour `w` of the way from `p` to `q`.
+fn mix_rgb(p: Ucs, q: Ucs, w: f64) -> u32 {
+    let j = fma(q.j - p.j, w, p.j)
+    let astar = fma(q.a - p.a, w, p.a)
+    let bstar = fma(q.b - p.b, w, p.b)
+    let chroma = (astar.hypot(bstar) * 0.0228).expm1() / 0.0228 / VC_FL_ROOT
+    let at = bstar.atan2(astar) * (180.0 / PI)
+    let h = radians(if at < 0.0 { at + 360.0 } else { at })
+    let lightness = j / fma(j - 100.0, -0.007, 1.0)
+
+    let alpha = if chroma == 0.0 || lightness == 0.0 { 0.0 } else { chroma / (lightness / 100.0).sqrt() }
+    let t = (alpha / VC_T).pow(1.0 / 0.9)
+    let e_hue = 0.25 * ((h + 2.0).cos() + 3.8)
+    let p2 = VC_AW * (lightness / 100.0).pow(1.0 / VC_C / VC_Z) / VC_NBB
+    let p1 = e_hue * (50000.0 / 13.0) * VC_NBB
+    let gamma = 23.0 * (p2 + 0.305) * t / fma(108.0 * t, h.sin(), fma(23.0, p1, 11.0 * t * h.cos()))
+    let adapted = cone_responses(p2, gamma, h.cos(), h.sin())
+    let c: [f64; 3] = [0.0; 3]
+    for i in 0..3u64 {
+        let x = adapted[i]
+        let base = (27.13 * x.abs() / (400.0 - x.abs())).max(0.0)
+        c[i] = sign(x) * (100.0 / VC_FL) * base.pow(1.0 / 0.42) / VC_RGB_D[i]
+    }
+    rgb_from_xyz([
+        fma(0.14918677, c[2], fma(1.86206786, c[0], -1.01125463 * c[1])),
+        fma(0.00897398, -c[2], fma(0.38752654, c[0], 0.62144744 * c[1])),
+        fma(1.04996444, c[2], fma(-0.01584150, c[0], -0.03412294 * c[1])),
+    ])
+}
+
+/// A colour with its hue, chroma and tone.
+@derive(Copy)
+pub struct Hct { pub hue: f64, pub chroma: f64, pub tone: f64, pub rgb: u32 }
+
+pub fn Hct.of(rgb: u32) -> Hct {
+    let cam = Cam.of(linear_of(rgb))
+    Hct { hue: cam.hue, chroma: cam.chroma, tone: fma(116.0, lab_f(cam.y / 100.0), -16.0), rgb }
+}
+
+/// The closest displayable colour: same hue and tone, with as much of the chroma as fits.
+pub fn Hct.from(hue: f64, chroma: f64, tone: f64) -> Hct { Hct.of(solve(hue, chroma, tone)) }
+
+fn is_yellow(hue: f64) -> bool { hue >= 105.0 && hue < 125.0 }
+fn is_cyan(hue: f64) -> bool { hue >= 170.0 && hue < 207.0 }
+fn is_blue(hue: f64) -> bool { hue >= 250.0 && hue < 270.0 }
+
+const SCALED_DISCOUNT_FROM_LINRGB: [[f64; 3]; 3] = [
+    [0.001200833568784504, 0.002389694492170889, 0.0002795742885861124],
+    [0.0005891086651375999, 0.0029785502573438758, 0.0003270666104008398],
+    [0.00010146692491640572, 0.0005364214359186694, 0.0032979401770712076],
+]
+const LINRGB_FROM_SCALED_DISCOUNT: [[f64; 3]; 3] = [
+    [1373.2198709594231, -1100.4251190754821, -7.278681089101213],
+    [-271.815969077903, 559.6580465940733, -32.46047482791194],
+    [1.9622899599665666, -57.173814538844006, 308.7233197812385],
+]
+const Y_FROM_LINRGB: [f64; 3] = [0.2126, 0.7152, 0.0722]
+
+/// The linear light where each channel's rounded value changes.
+const CRITICAL_PLANES: [f64; 255] = [
+    0.015176349177441876, 0.045529047532325624, 0.07588174588720938, 0.10623444424209313, 0.13658714259697685, 0.16693984095186062,
+    0.19729253930674434, 0.2276452376616281, 0.2579979360165119, 0.28835063437139563, 0.3188300904430532, 0.350925934958123,
+    0.3848314933096426, 0.42057480301049466, 0.458183274052838, 0.4976837250274023, 0.5391024159806381, 0.5824650784040898,
+    0.6277969426914107, 0.6751227633498623, 0.7244668422128921, 0.775853049866786, 0.829304845476233, 0.8848452951698498,
+    0.942497089126609, 1.0022825574869039, 1.0642236851973577, 1.1283421258858297, 1.1946592148522128, 1.2631959812511864,
+    1.3339731595349034, 1.407011200216447, 1.4823302800086415, 1.5599503113873272, 1.6398909516233677, 1.7221716113234105,
+    1.8068114625156377, 1.8938294463134073, 1.9832442801866852, 2.075074464868551, 2.1693382909216234, 2.2660538449872063,
+    2.36523901573795, 2.4669114995532007, 2.5710888059345764, 2.6777882626779785, 2.7870270208169257, 2.898822059350997,
+    3.0131901897720907, 3.1301480604002863, 3.2497121605402226, 3.3718988244681087, 3.4967242352587946, 3.624204428461639,
+    3.754355295633311, 3.887192587735158, 4.022731918402185, 4.160988767090289, 4.301978482107941, 4.445716283538092,
+    4.592217266055746, 4.741496401646282, 4.893568542229298, 5.048448422192488, 5.20615066083972, 5.3666897647573375,
+    5.5300801301023865, 5.696336044816294, 5.865471690767354, 6.037501145825082, 6.212438385869475, 6.390297286737924,
+    6.571091626112461, 6.7548350853498045, 6.941541251256611, 7.131223617812143, 7.323895587840543, 7.5195704746346665,
+    7.7182615035334345, 7.919981813454504, 8.124744458384042, 8.332562408825165, 8.543448553206703, 8.757415699253682,
+    8.974476575321063, 9.194643831691977, 9.417930041841839, 9.644347703669503, 9.873909240696694, 10.106627003236781,
+    10.342513269534024, 10.58158024687427, 10.8238400726681, 11.069304815507364, 11.317986476196008, 11.569896988756009,
+    11.825048221409341, 12.083451977536606, 12.345119996613247, 12.610063955123938, 12.878295467455942, 13.149826086772048,
+    13.42466730586372, 13.702830557985108, 13.984327217668513, 14.269168601521828, 14.55736596900856, 14.848930523210871,
+    15.143873411576273, 15.44220572664832, 15.743938506781891, 16.04908273684337, 16.35764934889634, 16.66964922287304,
+    16.985093187232053, 17.30399201960269, 17.62635644741625, 17.95219714852476, 18.281524751807332, 18.614349837764564,
+    18.95068293910138, 19.290534541298456, 19.633915083172692, 19.98083495742689, 20.331304511189067, 20.685334046541502,
+    21.042933821039977, 21.404114048223256, 21.76888489811322, 22.137256497705877, 22.50923893145328, 22.884842241736916,
+    23.264076429332462, 23.6469514538663, 24.033477234264016, 24.42366364919083, 24.817520537484558, 25.21505769858089,
+    25.61628489293138, 26.021211842414342, 26.429848230738664, 26.842203703840827, 27.258287870275353, 27.678110301598522,
+    28.10168053274597, 28.529008062403893, 28.96010235337422, 29.39497283293396, 29.83362889318845, 30.276079891419332,
+    30.722335150426627, 31.172403958865512, 31.62629557157785, 32.08401920991837, 32.54558406207592, 33.010999283389665,
+    33.4802739966603, 33.953417292456834, 34.430438229418264, 34.911345834551085, 35.39614910352207, 35.88485700094671,
+    36.37747846067349, 36.87402238606382, 37.37449765026789, 37.87891309649659, 38.38727753828926, 38.89959975977785,
+    39.41588851594697, 39.93615253289054, 40.460400508064545, 40.98864111053629, 41.520882981230194, 42.05713473317016,
+    42.597404951718396, 43.141702194811224, 43.6900349931913, 44.24241185063697, 44.798841244188324, 45.35933162437017,
+    45.92389141541209, 46.49252901546552, 47.065252796817916, 47.64207110610409, 48.22299226451468, 48.808024568002054,
+    49.3971762874833, 49.9904556690408, 50.587870934119984, 51.189430279724725, 51.79514187861014, 52.40501387947288,
+    53.0190544071392, 53.637271562750364, 54.259673423945976, 54.88626804504493, 55.517063457223934, 56.15206766869424,
+    56.79128866487574, 57.43473440856916, 58.08241284012621, 58.734331877617365, 59.39049941699807, 60.05092333227251,
+    60.715611475655585, 61.38457167773311, 62.057811747619894, 62.7353394731159, 63.417162620860914, 64.10328893648692,
+    64.79372614476921, 65.48848194977529, 66.18756403501224, 66.89098006357258, 67.59873767827808, 68.31084450182222,
+    69.02730813691093, 69.74813616640164, 70.47333615344107, 71.20291564160104, 71.93688215501312, 72.67524319850172,
+    73.41800625771542, 74.16517879925733, 74.9167682708136, 75.67278210128072, 76.43322770089146, 77.1981124613393,
+    77.96744375590167, 78.74122893956174, 79.51947534912904, 80.30219030335869, 81.08938110306934, 81.88105503125999,
+    82.67721935322541, 83.4778813166706, 84.28304815182372, 85.09272707154808, 85.90692527145302, 86.72564993000343,
+    87.54890820862819, 88.3767072518277, 89.2090541872801, 90.04595612594655, 90.88742016217518, 91.73345337380438,
+    92.58406282226491, 93.43925555268066, 94.29903859396902, 95.16341895893969, 96.03240364439274, 96.9059996312159,
+    97.78421388448044, 98.6670533535366, 99.55452497210776,
+]
+
+fn hue_of(linear: [f64; 3]) -> f64 {
+    let d = transform(linear, SCALED_DISCOUNT_FROM_LINRGB)
+    let r_a = compress(d[0])
+    let g_a = compress(d[1])
+    let b_a = compress(d[2])
+    let a = (fma(11.0, r_a, -12.0 * g_a) + b_a) / 11.0
+    let b = fma(2.0, -b_a, r_a + g_a) / 9.0
+    b.atan2(a)
+}
+
+fn in_cyclic_order(a: f64, b: f64, c: f64) -> bool { (PI * 8.0 + (b - a)) % (PI * 2.0) < (PI * 8.0 + (c - a)) % (PI * 2.0) }
+
+/// The `n`th point where the plane of luminance `y` meets an edge of the RGB cube; `.None` if outside.
+fn nth_vertex(y: f64, n: u64) -> Option<[f64; 3]> {
+    let k = Y_FROM_LINRGB
+    let p: f64 = if n % 4 <= 1 { 0.0 } else { 100.0 }
+    let q: f64 = if n % 2 == 0 { 0.0 } else { 100.0 }
+    let v: [f64; 3] = if n < 4 { [fma(q, -k[2], fma(p, -k[1], y)) / k[0], p, q] }
+        else if n < 8 { [q, fma(p, -k[2], fma(q, -k[0], y)) / k[1], p] }
+        else { [p, q, fma(q, -k[1], fma(p, -k[0], y)) / k[2]] }
+    let solved = v[n / 4]
+    if solved >= 0.0 && solved <= 100.0 { .Some(v) } else { .None }
+}
+
+/// The two neighbouring vertices whose hues surround `hue`, and the first one's hue. A `y` between 0 and 100
+/// has at least three vertices.
+fn bisect_to_segment(y: f64, hue: f64) -> ([f64; 3], [f64; 3], f64) {
+    let left: [f64; 3] = [-1.0; 3]
+    let right = left
+    let left_hue = 0.0
+    let right_hue = 0.0
+    let started = false
+    let uncut = true
+    for n in 0..12u64 {
+        let .Some(mid) = nth_vertex(y, n) else { continue }
+        let mid_hue = hue_of(mid)
+        if !started {
+            left = mid
+            right = mid
+            left_hue = mid_hue
+            right_hue = mid_hue
+            started = true
+        } else if uncut || in_cyclic_order(left_hue, mid_hue, right_hue) {
+            uncut = false
+            if in_cyclic_order(left_hue, hue, mid_hue) {
+                right = mid
+                right_hue = mid_hue
+            } else {
+                left = mid
+                left_hue = mid_hue
+            }
+        }
+    }
+    (left, right, left_hue)
+}
+
+/// The colour of luminance `y` and hue `hue` with the most chroma.
+fn bisect_to_limit(y: f64, hue: f64) -> [f64; 3] {
+    let (left, right, left_hue) = bisect_to_segment(y, hue)
+    for axis in 0..3u64 {
+        if (left[axis] - right[axis]).abs() <= 2.220446049250313e-16 { continue }
+        let l = true_delinearized(left[axis]) - 0.5
+        let r = true_delinearized(right[axis]) - 0.5
+        let up = left[axis] < right[axis]
+        let l_plane = (if up { l.floor() } else { l.ceil() }).to_i64()
+        let r_plane = (if up { r.ceil() } else { r.floor() }).to_i64()
+        for _ in 0..8u64 {
+            if (r_plane - l_plane).abs() <= 1 { break }
+            let m_plane = (l_plane + r_plane) / 2
+            let t = (CRITICAL_PLANES[m_plane.to_u64()] - left[axis]) / (right[axis] - left[axis])
+            let mid = [
+                fma(right[0] - left[0], t, left[0]),
+                fma(right[1] - left[1], t, left[1]),
+                fma(right[2] - left[2], t, left[2]),
+            ]
+            let mid_hue = hue_of(mid)
+            if in_cyclic_order(left_hue, hue, mid_hue) {
+                right = mid
+                r_plane = m_plane
+            } else {
+                left = mid
+                left_hue = mid_hue
+                l_plane = m_plane
+            }
+        }
+    }
+    [(left[0] + right[0]) / 2.0, (left[1] + right[1]) / 2.0, (left[2] + right[2]) / 2.0]
+}
+
+fn uncompress(adapted: f64) -> f64 {
+    let x = adapted.abs()
+    sign(adapted) * (27.13 * x / (400.0 - x)).max(0.0).pow(1.0 / 0.42)
+}
+
+/// The colour with exactly these correlates, 0 when there is none in sRGB.
+fn find_by_j(hue: f64, chroma: f64, y: f64) -> u32 {
+    let j = y.sqrt() * 11.0
+    let t_inner = 1.0 / VC_T
+    let p1 = 0.25 * ((hue + 2.0).cos() + 3.8) * (50000.0 / 13.0) * VC_NBB
+    let h_sin = hue.sin()
+    let h_cos = hue.cos()
+    for round in 0..5u64 {
+        let jn = j / 100.0
+        let alpha = if chroma == 0.0 || j == 0.0 { 0.0 } else { chroma / jn.sqrt() }
+        let t = (alpha * t_inner).pow(1.0 / 0.9)
+        let p2 = VC_AW * jn.pow(1.0 / VC_C / VC_Z) / VC_NBB
+        let gamma = 23.0 * (p2 + 0.305) * t / fma(108.0 * t, h_sin, fma(23.0, p1, 11.0 * t * h_cos))
+        let c = cone_responses(p2, gamma, h_cos, h_sin)
+        let linear = transform([uncompress(c[0]), uncompress(c[1]), uncompress(c[2])], LINRGB_FROM_SCALED_DISCOUNT)
+        if linear[0] < 0.0 || linear[1] < 0.0 || linear[2] < 0.0 { return 0 }
+        let fnj = fma(Y_FROM_LINRGB[2], linear[2], fma(Y_FROM_LINRGB[0], linear[0], Y_FROM_LINRGB[1] * linear[1]))
+        if fnj <= 0.0 { return 0 }
+        if round == 4 || (fnj - y).abs() < 0.002 {
+            if linear[0] > 100.01 || linear[1] > 100.01 || linear[2] > 100.01 { return 0 }
+            return pack(linear)
+        }
+        j = j - (fnj - y) * j / (2.0 * fnj)
+    }
+    0
+}
+
+fn solve(hue: f64, chroma: f64, tone: f64) -> u32 {
+    if chroma < 0.0001 || !(tone >= 0.0001 && tone <= 99.9999) {
+        let grey = delinearized(y_from_tone(tone))
+        return grey << 16 | grey << 8 | grey
+    }
+    let h = radians(wrap(hue))
+    let y = y_from_tone(tone)
+    let exact = find_by_j(h, chroma, y)
+    if exact != 0 { exact } else { pack(bisect_to_limit(y, h)) }
+}

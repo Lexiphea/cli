@@ -1,0 +1,302 @@
+/// Template rendering, colour formatting and terminal sequences.
+namespace bygones
+
+/// A colour's hex, "" when the scheme doesn't have it.
+pub fn col(c: Map<str, str>, name: str) -> view str {
+    match c.get_view_str(name) { .Some(v) => v, .None => "" }
+}
+
+pub fn gen_conf(c: Map<str, str>) -> std.bytes.Bytes {
+    let s = std.bytes.Bytes.with_capacity(c.len() * 28)
+    c.for_each { n, v =>
+        s.push_byte('$')
+        s.push_str(n)
+        s.push_str(" = ")
+        s.push_str(v)
+        s.push_byte('\n')
+    }
+    s
+}
+
+pub fn gen_lua(c: Map<str, str>) -> std.bytes.Bytes {
+    let s = std.bytes.Bytes.with_capacity(c.len() * 32 + 16)
+    s.push_str("return {\n")
+    c.for_each { n, v =>
+        s.push_str("  ")
+        s.push_str(n)
+        s.push_str(" = \"")
+        s.push_str(v)
+        s.push_str("\",\n")
+    }
+    s.push_byte('}')
+    s
+}
+
+/// Is `b[j..j + 2]` the byte `c` twice?
+fn pair(b: [u8], j: u64, c: u8) -> bool { j + 1 < b.len() && b[j] == c && b[j + 1] == c }
+
+fn is_space(c: u8) -> bool { c == ' ' || (c >= '\t' && c <= '\r') }
+
+fn skip_space(b: [u8], from: u64) -> u64 {
+    let i = from
+    while i < b.len() && is_space(b[i]) { i += 1 }
+    i
+}
+
+/// Where a field `{{ mode }}` that starts at `from` (after the braces) ends, even across newlines.
+fn mode_field_end(b: [u8], from: u64) -> Option<u64> {
+    let i = skip_space(b, from)
+    if i + 4 > b.len() || !b[i..i + 4].eq(b"mode") { return .None }
+    i = skip_space(b, i + 4)
+    if pair(b, i, '}') { .Some(i + 2) } else { .None }
+}
+
+/// Copy `b` to `out` from `at` up to the next `{{field}}`, move `at` past it and return the field's
+/// range. A field runs to the first `{{`, `}}` or newline, except that a `{{ mode }}` spread over
+/// lines is filled in here when there is a `mode`.
+fn next_field(b: [u8], mut at: u64, mode: str, mut out: std.bytes.Bytes) -> Option<(u64, u64)> {
+    while true {
+        let start = at
+        while true {
+            start = b.find_byte(start, b.len(), '{')
+            if start == b.len() || pair(b, start, '{') { break }
+            start += 1
+        }
+        out.push_bytes(b[at..start])
+        if start == b.len() {
+            at = start
+            return .None
+        }
+        let from = start + 2
+        let end = from
+        while end < b.len() && b[end] != '\n' && !pair(b, end, '{') && !pair(b, end, '}') { end += 1 }
+        if pair(b, end, '}') {
+            at = end + 2
+            return .Some((from, end))
+        }
+        if mode != "" && end < b.len() && b[end] == '\n' && mode_field_end(b, from) is .Some(after) {
+            out.push_str(mode)
+            at = after
+        } else {
+            out.push_byte('{')
+            at = start + 1
+        }
+    }
+    .None
+}
+
+/// Leave the field at `r` as it was.
+fn keep(b: [u8], r: (u64, u64), mut out: std.bytes.Bytes) { out.push_bytes(b[r.0 - 2..r.1 + 2]) }
+
+fn sized(t: str) -> std.bytes.Bytes { std.bytes.Bytes.with_capacity(t.len() + t.len() / 8) }
+
+/// Fields are `{{ $name }}`; `hash` puts a `#` before each colour. `extra` is one more name and its value.
+pub fn gen_replace(c: Map<str, str>, template: str, hash: bool, extra: (str, str)) -> std.bytes.Bytes needs { std.os.Libc } fails { std.os.Errno } {
+    let t = read_text(template)?
+    let out = sized(t)
+    let at: u64 = 0
+    while next_field(t, mut at, "", mut out) is .Some(r) {
+        if !replace_field(c, t[r.0..r.1], hash, extra, mut out) { keep(t, r, mut out) }
+    }
+    out
+}
+
+fn replace_field(c: Map<str, str>, f: str, hash: bool, extra: (str, str), mut out: std.bytes.Bytes) -> bool {
+    if f.len() < 4 || !f.starts_with(" $$") || !f.ends_with(" ") { return false }
+    let name: view str = f[2..f.len() - 1]
+    if c.get_view_str(name) is .Some(v) {
+        if hash { out.push_byte('#') }
+        out.push_str(v)
+        return true
+    }
+    if name != extra.0 { return false }
+    out.push_str(extra.1)
+    true
+}
+
+fn hex6(s: str) -> Option<[u8; 3]> {
+    let b: [u8] = s
+    if b.len() < 6 { return .None }
+    let rgb: [u8; 3] = [0, 0, 0]
+    for i in 0..3u64 {
+        let hi = hex_digit(b[i * 2])
+        let lo = hex_digit(b[i * 2 + 1])
+        if hi < 0 || lo < 0 { return .None }
+        rgb[i] = (hi * 16 + lo).to_u8()
+    }
+    .Some(rgb)
+}
+
+/// The most chroma an HSL lightness allows.
+fn hsl_room(l: f64) -> f64 { 1.0 - (2.0 * l - 1.0).abs() }
+
+/// Sass's `color.scale` on lightness: `p` of the way to white, or to black when negative.
+fn scale_lightness(rgb: [u8; 3], p: f64, mut out: std.bytes.Bytes) {
+    let r = rgb[0].to_f64() / 255.0
+    let g = rgb[1].to_f64() / 255.0
+    let b = rgb[2].to_f64() / 255.0
+    let l = (r.max(g).max(b) + r.min(g).min(b)) / 2.0
+    let l2 = if p > 0.0 { l + (1.0 - l) * p } else { l + l * p }
+    out.push_byte('#')
+    for v in [r, g, b] {
+        // Each channel's distance from l, over the most chroma l allows, depends only on hue and
+        // saturation, so it carries over to the new lightness
+        let x = if hsl_room(l) == 0.0 { l2 } else { l2 + (v - l) / hsl_room(l) * hsl_room(l2) }
+        let n = (x * 255.0).round().to_u8()
+        out.push_byte(HEX[n >> 4])
+        out.push_byte(HEX[n & 15])
+    }
+}
+
+/// The Discord theme. Its fields are `{{ $name }}`, `{{ $name lightness P }}` and `{{ $name alpha A }}`.
+pub fn gen_discord(c: Map<str, str>, template: str) -> std.bytes.Bytes needs { std.os.Libc } fails { std.os.Errno } {
+    let t = read_text(template)?
+    let out = sized(t)
+    let at: u64 = 0
+    while next_field(t, mut at, "", mut out) is .Some(r) {
+        if !discord_field(c, t[r.0..r.1], mut out) { keep(t, r, mut out) }
+    }
+    out
+}
+
+fn discord_field(c: Map<str, str>, field: str, mut out: std.bytes.Bytes) -> bool {
+    let words = field.split(" ").filter({ w => w != "" })
+    if words.is_empty() || !words[0].starts_with("$") { return false }
+    let .Some(value) = c.get_view_str(words[0][1..]) else { return false }
+    let .Some(rgb) = hex6(value) else { return false }
+    if words.len() == 1 {
+        out.push_byte('#')
+        out.push_str(value)
+        return true
+    }
+    if words.len() != 3 { return false }
+    if words[1] == "lightness" {
+        let .Ok(p) = try std.num.parse_f64(words[2]) else { return false }
+        scale_lightness(rgb, p / 100.0, mut out)
+        return true
+    }
+    if words[1] == "alpha" {
+        out.push_str("rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${words[2]})")
+        return true
+    }
+    false
+}
+
+/// A parsed colour for `{{ name.format }}` fields.
+struct Shades {
+    /// Eight hex digits: red, green, blue, alpha
+    hex: str
+    /// Red, green, blue, alpha, hue, saturation, lightness
+    v: [i64; 7]
+}
+
+fn parse_shades(value: str) -> Shades fails { Stop } {
+    let hex = value.clone()
+    let chars: u64 = 0
+    for _ in value.chars() { chars += 1 }
+    while chars < 8 {
+        hex.push("f")
+        chars += 1
+    }
+    let v: [i64; 7] = [0; 7]
+    let kept = ""
+    for i in 0..4u64 {
+        let part = char_slice(hex, i * 2, i * 2 + 2)
+        let .Some(n) = py_int16(part) else { fail Stop.Fail { msg: "invalid literal for int() with base 16: '$part'" } }
+        v[i] = n
+        kept.push(part)
+    }
+    let r = v[0].to_f64() / 255.0
+    let g = v[1].to_f64() / 255.0
+    let b = v[2].to_f64() / 255.0
+    let cmax = r.max(g).max(b)
+    let cmin = r.min(g).min(b)
+    let delta = cmax - cmin
+    let l = (cmax + cmin) / 2.0
+    let s = if delta == 0.0 { 0.0 } else { delta / hsl_room(l) }
+    let h = if delta == 0.0 { 0.0 }
+        else if cmax == r { 60.0 * std.f64.rem_euclid((g - b) / delta, 6.0) }
+        else if cmax == g { 60.0 * ((b - r) / delta + 2.0) }
+        else { 60.0 * ((r - g) / delta + 4.0) }
+    // Python's round() rounds half to even
+    v[4] = h.round_ties_even().to_i64()
+    v[5] = (s * 100.0).round_ties_even().to_i64()
+    v[6] = (l * 100.0).round_ties_even().to_i64()
+    Shades { hex: kept, v }
+}
+
+fn Shades.write(s: Shades, form: str, mut out: std.bytes.Bytes) -> bool {
+    let v = s.v
+    if form == "hex" { out.push_str(s.hex[..6]) }
+    else if form == "hexalpha" { out.push_str(s.hex) }
+    else if form == "rgb" { out.push_str("rgb(${v[0]},${v[1]},${v[2]})") }
+    else if form == "rgbalpha" { out.push_str("rgba(${v[0]},${v[1]},${v[2]},${v[3]})") }
+    else if form == "red" { out.push_i64(v[0]) }
+    else if form == "green" { out.push_i64(v[1]) }
+    else if form == "blue" { out.push_i64(v[2]) }
+    else if form == "hsl" { out.push_str("hsl(${v[4]},${v[5]}%,${v[6]}%)") }
+    else if form == "hue" { out.push_i64(v[4]) }
+    else if form == "saturation" { out.push_i64(v[5]) }
+    else if form == "lightness" { out.push_i64(v[6]) }
+    else { return false }
+    true
+}
+
+/// Fields are `{{ name.format }}` and `{{ mode }}`.
+pub fn gen_dynamic(c: Map<str, str>, template: str, mode: str) -> std.bytes.Bytes needs { std.os.Libc } fails { std.os.Errno, Stop } {
+    let t = read_text(template)?
+    let cache: Map<str, Shades> = Map.new()
+    let out = sized(t)
+    let at: u64 = 0
+    while next_field(t, mut at, mode, mut out) is .Some(r) {
+        let f: view str = t[r.0..r.1].trim_view()
+        if f == "mode" { out.push_str(mode) } else if !dynamic_field(c, mut cache, f, mut out)? { keep(t, r, mut out) }
+    }
+    out
+}
+
+fn dynamic_field(c: Map<str, str>, mut cache: Map<str, Shades>, f: str, mut out: std.bytes.Bytes) -> bool fails { Stop } {
+    let dot = std.text.find(f, ".") ?? f.len()
+    if dot == f.len() || f[dot + 1..].contains(".") { return false }
+    let name: view str = f[..dot]
+    let .Some(value) = c.get_view_str(name) else { return false }
+    if !cache.contains_str(name) { cache.insert_str_view(name, parse_shades(value)?) }
+    let .Some(s) = cache.get_view_str(name) else { return false }
+    s.write(f[dot + 1..], mut out)
+}
+
+fn push_ansi(mut out: std.bytes.Bytes, c: str, code: str) {
+    out.push_str("\x1b]")
+    out.push_str(code)
+    out.push_str(";rgb:")
+    let b: [u8] = c
+    if b.len() >= 6 && !b[..6].any({ x => x >= 0x80 }) {
+        out.push_bytes(b[0..2])
+        out.push_byte('/')
+        out.push_bytes(b[2..4])
+        out.push_byte('/')
+        out.push_bytes(b[4..6])
+        out.push_str("\x1b\\")
+        return
+    }
+    out.push_str(char_slice(c, 0, 2))
+    out.push_byte('/')
+    out.push_str(char_slice(c, 2, 4))
+    out.push_byte('/')
+    out.push_str(char_slice(c, 4, 6))
+    out.push_str("\x1b\\")
+}
+
+/// The escape sequences that recolour a running terminal.
+pub fn gen_sequences(c: Map<str, str>) -> std.bytes.Bytes {
+    let s = std.bytes.Bytes.with_capacity(640)
+    push_ansi(mut s, col(c, "onSurface"), "10")
+    push_ansi(mut s, col(c, "surface"), "11")
+    push_ansi(mut s, col(c, "secondary"), "12")
+    push_ansi(mut s, col(c, "secondary"), "17")
+    for i in 0..16u64 { push_ansi(mut s, col(c, "term$i"), "4;$i") }
+    push_ansi(mut s, col(c, "primary"), "4;16")
+    push_ansi(mut s, col(c, "secondary"), "4;17")
+    push_ansi(mut s, col(c, "tertiary"), "4;18")
+    s
+}
