@@ -11,7 +11,7 @@ conf=$T/config
 dropins=$conf/systemd/user/caelestia-shell.service.d
 unit=$dropins/60-quickshell.conf
 live=$conf/quickshell/caelestia
-rs=$T/home/.local/bin/caelestia-rs
+rs=$T/home/.local/bin/bygones-shell
 
 stub() { mkdir -p "${1%/*}"; { printf '#!/bin/bash\nT=%q\n' "$T"; cat; } > "$1"; chmod +x "$1"; }
 fresh() { # a desktop on the Rust shell, with both installed
