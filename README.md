@@ -55,19 +55,19 @@ You can allow this by creating a sudoers file:
 ```fish
 # Fish shell
 for dir in /etc/chromium/policies/managed /etc/brave/policies/managed /etc/opt/chrome/policies/managed
-    echo "$USER ALL=(ALL) NOPASSWD: $(which mkdir) -p $dir" | sudo tee -a /etc/sudoers.d/caelestia-chromium
-    echo "$USER ALL=(ALL) NOPASSWD: $(which tee) $dir/caelestia.json" | sudo tee -a /etc/sudoers.d/caelestia-chromium
+    echo "$USER ALL=(ALL) NOPASSWD: $(which mkdir) -p $dir" | sudo tee -a /etc/sudoers.d/bygones-chromium
+    echo "$USER ALL=(ALL) NOPASSWD: $(which tee) $dir/bygones.json" | sudo tee -a /etc/sudoers.d/bygones-chromium
 end
-sudo chmod 440 /etc/sudoers.d/caelestia-chromium
+sudo chmod 440 /etc/sudoers.d/bygones-chromium
 ```
 
 ```sh
 # Bash/other shells
 for dir in /etc/chromium/policies/managed /etc/brave/policies/managed /etc/opt/chrome/policies/managed; do
-    echo "$USER ALL=(ALL) NOPASSWD: $(which mkdir) -p $dir" | sudo tee -a /etc/sudoers.d/caelestia-chromium
-    echo "$USER ALL=(ALL) NOPASSWD: $(which tee) $dir/caelestia.json" | sudo tee -a /etc/sudoers.d/caelestia-chromium
+    echo "$USER ALL=(ALL) NOPASSWD: $(which mkdir) -p $dir" | sudo tee -a /etc/sudoers.d/bygones-chromium
+    echo "$USER ALL=(ALL) NOPASSWD: $(which tee) $dir/bygones.json" | sudo tee -a /etc/sudoers.d/bygones-chromium
 done
-sudo chmod 440 /etc/sudoers.d/caelestia-chromium
+sudo chmod 440 /etc/sudoers.d/bygones-chromium
 ```
 
 ## Usage
@@ -90,7 +90,6 @@ subcommands:
 
   COMMAND        the subcommand to run
     shell        start or message the shell
-    toggle       switch between the Rust shell and Quickshell
     scheme       manage the colour scheme
     wallpaper    manage the wallpaper
     record       start a screen recording
@@ -109,16 +108,6 @@ The CLI reads the current scheme once and prints one JSON object per path in ord
 Use `-N` to keep the current mode and variant for every preview. If a path fails, the
 CLI prints the successful results before it and exits with an error. With no paths,
 `-p` still previews the current wallpaper.
-
-### Shell messages
-
-On Wayland, `bygones shell -s` and commands such as `bygones shell wallpaper get` can
-talk directly to a running Quickshell 0.3 instance. The CLI checks the display, config,
-executable and function signature first. It uses `qs` when it cannot confirm a unique
-match or needs argument conversion. Starting, stopping and logging still use `qs`.
-
-If a connection drops after a call starts, the CLI reports an error. It never retries a
-sent call, since repeating a toggle could undo it.
 
 ### Screen recording
 
@@ -201,7 +190,6 @@ All configuration options are in `~/.config/bygones/cli.json`.
 ```sh
 blood check && blood test
 tests/test.sh                          # the binary itself, in a sandbox
-tests/toggle.sh                        # `bygones toggle`, away from the real desktop
 OLD=target/before tests/compare.sh     # same output, files and commands as an earlier build? -c: empty caches
 tests/bench.sh                         # how long the usual commands take
 ```
@@ -209,5 +197,3 @@ tests/bench.sh                         # how long the usual commands take
 `png` and `jpeg_thumb` decode only the pixels a thumbnail needs. They leave any file they don't fully support, or
 that is damaged, to the `image` package. TIFFs decode through ffmpeg. `hct`, `material` and `quantize` are ported
 from the material-colors crate ([license](material-colors.LICENSE)).
-
-`bygones toggle` switches with a drop-in for `caelestia-shell.service`, `60-quickshell.conf`: there means Quickshell.

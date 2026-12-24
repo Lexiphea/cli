@@ -15,7 +15,6 @@ subcommands:
 
   COMMAND        the subcommand to run
     shell        start or message the shell
-    toggle       switch between the Rust shell and Quickshell
     scheme       manage the colour scheme
     wallpaper    manage the wallpaper
     record       start a screen recording"#
@@ -81,8 +80,7 @@ options:
   -N, --no-smart        do not automatically change the scheme mode based on
                         wallpaper colour"#
 
-pub const HELP_SHELL: str = r#"usage: bygones shell [-h] [-d] [-r] [-s] [-l] [-k] [--log-rules RULES]
-                     [message ...]
+pub const HELP_SHELL: str = r#"usage: bygones shell [-h] [-d] [-r] [-s] [-l] [-k] [message ...]
 
 positional arguments:
   message            a message to send to the shell
@@ -93,15 +91,7 @@ options:
   -r, --restart      kill and restart the shell
   -s, --show         print all shell IPC commands
   -l, --log          print the shell log
-  -k, --kill         kill the shell
-  --log-rules RULES  log rules to apply"#
-
-pub const HELP_TOGGLE: str = r#"usage: bygones toggle [-h]
-
-Switch between the Rust shell and Quickshell. The shell restarts.
-
-options:
-  -h, --help  show this help message and exit"#
+  -k, --kill         kill the shell"#
 
 pub const HELP_RECORD: str = r#"usage: bygones record [-h] [-r [REGION]] [-w WINDOW] [-W WORKSPACE] [-s] [-p] [-c]
 

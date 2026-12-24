@@ -1,69 +1,13 @@
 namespace bygones
 
-fn numbers(ns: [u64]) -> Vec<u8> {
-    let out: Vec<u8> = []
-    for n in ns { put_number(mut out, n) }
-    out
-}
-
-test "Qt strings and completions" {
-    let buf: Vec<u8> = [COMPLETED, 0]
+test "packed strings" {
+    let buf: Vec<u8> = []
     put_string(mut buf, "A🌿")
-    assert buf[2..].eq([0, 0, 0, 6, 0, 65, 0xd8, 0x3c, 0xdf, 0x3f])
-    assert (completed(buf.clone()) ?? .None) == .Some("A🌿")
-    assert (completed([COMPLETED, 0, 0, 0, 0, 0]) ?? .None) == .Some("")
-    assert completed([COMPLETED, 1, 255, 255, 255, 255]) is .Some(.None)
-    assert completed(buf[..buf.len() - 1].to_vec()) is .None
-    assert completed([COMPLETED, 0, 0, 0, 0, 1, 0]) is .None
-    assert completed([FUNCTION, 0, 0, 0, 0, 0]) is .None
-}
-
-test "only real PIDs are signalled" {
-    let list = (try std.json.Value.parse("[{\"pid\": 7}, {\"pid\": -1}, {\"pid\": 0}, {\"pid\": 4294967303}, {\"id\": 3}]")).ok()
-    assert list is .Some(_)
-    if list is .Some(l) { assert listed_pids(l).view_of().eq([7]) }
-}
-
-test "a shell that hangs up is an error" {
-    let code: i32 = provide { std.os.Libc } {
-        try {
-            let (ours, theirs) = std.os.unix_pair()?
-            defer std.os.close_quiet(move ours)
-            std.os.close_quiet(move theirs)
-            let _ = finish_exchange(ours, [1], 100)?
-            0
-        } catch { std.os.Errno { code } => code, _ => -1 }
-    }
-    assert code == std.os.EPIPE
-}
-
-test "an instance must match the config, pid and display" {
-    let config = "/config/caelestia/shell.qml"
-    let lock: Vec<u8> = []
-    for field in ["id", config.clone(), "shell", "app"] { put_string(mut lock, field) }
-    for _ in 0..13u64 { lock.push(0) }
-    put_number(mut lock, 42)
-    put_string(mut lock, "wayland/test")
-    assert matches_instance(lock.clone(), config, 42, "wayland/test") == .Some(true)
-    assert matches_instance(lock.clone(), config, 42, "wayland/other") == .Some(false)
-    assert matches_instance(lock.clone(), "/other", 42, "wayland/test") == .Some(false)
-    assert matches_instance(lock.clone(), config, 41, "wayland/test") is .None
-    assert matches_instance(lock[..lock.len() - 1].to_vec(), config, 42, "wayland/test") is .None
-}
-
-test "target lists with properties are left to qs" {
-    let reply: Vec<u8> = [TARGET_LIST]
-    reply.append_cloned(numbers([1]))
-    put_string(mut reply, "drawers")
-    reply.append_cloned(numbers([1]))
-    for s in ["toggle", "void"] { put_string(mut reply, s) }
-    reply.append_cloned(numbers([1]))
-    for s in ["name", "string"] { put_string(mut reply, s) }
-    let plain = reply.clone()
-    plain.append_cloned(numbers([0, 0]))
-    assert format_targets(plain) == .Some("target drawers\n  function toggle(name: string): void")
-    reply.append_cloned(numbers([0, 1]))
-    assert format_targets(reply) is .None
+    assert buf.view_of().eq([0, 0, 0, 6, 0, 65, 0xd8, 0x3c, 0xdf, 0x3f])
+    let r = Reader { data: buf.clone(), at: 0 }
+    assert r.string() == .Some("A🌿") && r.done()
+    let cut = Reader { data: buf[..buf.len() - 1].to_vec(), at: 0 }
+    assert cut.string() is .None
 }
 
 test "regions" {
@@ -105,17 +49,17 @@ test "arguments" {
     assert r is .None
 }
 
-fn for_rust(words: [str]) -> str {
+fn for_shell(words: [str]) -> str {
     let flags: Vec<Spec> = [flag('r', "restart"), flag('s', "show"), flag('k', "kill")]
     let .Ok(o) = try parse_args(words, flags, true) else { return "error" }
-    std.text.join(rust_command("/rs", o), " ")
+    std.text.join(shell_command("/sh", o), " ")
 }
 
-test "commands for the Rust shell" {
-    assert for_rust(["lock", "isLocked"]) == "/rs --plain lock isLocked"
-    assert for_rust(["-s"]) == "/rs --plain show"
-    assert for_rust(["-k"]) == "/rs quit"
-    assert for_rust([]) == "/rs"
+test "commands for the shell" {
+    assert for_shell(["lock", "isLocked"]) == "/sh --plain lock isLocked"
+    assert for_shell(["-s"]) == "/sh --plain show"
+    assert for_shell(["-k"]) == "/sh quit"
+    assert for_shell([]) == "/sh"
 }
 
 /// `clean_path` part by part, as pathlib does it.

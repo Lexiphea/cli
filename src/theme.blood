@@ -142,15 +142,15 @@ fn targets(l: Look) -> Vec<Target> {
     let data = l.p.data
     let warp = if l.mode == "dark" { "darker" } else { "lighter" }
     [
-        target("Btop", "btop.theme", true, "$config/btop/themes/caelestia.theme", ("", ""), "btop"),
+        target("Btop", "btop.theme", true, "$config/btop/themes/bygones.theme", ("", ""), "btop"),
         target("Htop", "htop.theme", true, "$config/htop/htoprc", ("", ""), "htop"),
         target("Cava", "cava.conf", true, "$config/cava/config", ("", ""), "cava"),
         target("Spicetify", if l.mode == "dark" { "spicetify-dark.ini" } else { "spicetify-light.ini" }, false,
-            "$config/spicetify/Themes/caelestia/color.ini", ("", ""), ""),
-        target("Pandora", "pandora.json", true, "$data/PandoraLauncher/themes/caelestia.json", ("mode", l.mode.to_owned()), ""),
+            "$config/spicetify/Themes/bygones/color.ini", ("", ""), ""),
+        target("Pandora", "pandora.json", true, "$data/PandoraLauncher/themes/bygones.json", ("mode", l.mode.to_owned()), ""),
         target("Fuzzel", "fuzzel.ini", false, "$config/fuzzel/fuzzel.ini", ("", ""), ""),
         target("Nvtop", "nvtop.colors", true, "$config/nvtop/nvtop.colors", ("", ""), ""),
-        target("Warp", "warp.yaml", true, "$data/warp-terminal/themes/caelestia.yaml", ("warp_mode", warp), ""),
+        target("Warp", "warp.yaml", true, "$data/warp-terminal/themes/bygones.yaml", ("warp_mode", warp), ""),
     ]
 }
 
@@ -174,7 +174,7 @@ fn apply_hypr(l: Look) needs { Work } fails { std.os.Errno } {
 
 fn apply_discord(l: Look) needs { Work } fails { std.os.Errno } {
     let conf = gen_discord(l.c, l.template("discord.css"))?
-    for client in l.clients { atomic_write("${std.path.join(l.p.config, client)}/themes/caelestia.theme.css", conf)? }
+    for client in l.clients { atomic_write("${std.path.join(l.p.config, client)}/themes/bygones.theme.css", conf)? }
 }
 
 fn apply_gtk(l: Look) needs { Work } fails { std.os.Errno, Stop } {
@@ -244,7 +244,7 @@ fn papirus_colour(r: i64, g: i64, b: i64) -> str {
 }
 
 fn apply_qt(l: Look) needs { Work } fails { std.os.Errno } {
-    atomic_write("${l.p.config}/qtengine/caelestia.colors", gen_replace(l.c, l.template("qt${l.mode}.colors"), true, ("", ""))?)?
+    atomic_write("${l.p.config}/qtengine/bygones.colors", gen_replace(l.c, l.template("qt${l.mode}.colors"), true, ("", ""))?)?
     let m = capitalize(l.mode)
     let config = read_text(l.template("qtengine.json"))?.replace("{{ $$mode }}", m)
     if l.icon is .Some(icon) { config = config.replace("\"iconTheme\": \"Papirus-$m\"", "\"iconTheme\": \"$icon\"") }
@@ -266,13 +266,13 @@ fn apply_chromium(l: Look, mut said: Vec<Said>) needs { Work } fails { std.os.Er
             said.push(.Out("Unable to create $dir directory"))
             continue
         }
-        let _ = run_input(["sudo", "-n", "tee", "$dir/caelestia.json"], policy, quiet)?
+        let _ = run_input(["sudo", "-n", "tee", "$dir/bygones.json"], policy, quiet)?
         let _ = run_status([cmd.clone(), "--refresh-platform-policy", "--no-startup-window"], quiet)?
     }
 }
 
 fn apply_zed(l: Look) needs { Work } fails { std.os.Errno, Stop } {
-    let path = "${l.p.config}/zed/themes/caelestia.json"
+    let path = "${l.p.config}/zed/themes/bygones.json"
     // Zed's file watcher doesn't follow symlinks, so replace one with a regular file
     if is_symlink(path) { std.os.unlink(path)? }
     atomic_write(path, gen_dynamic(l.c, l.template("zed.json"), l.mode)?)?

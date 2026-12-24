@@ -1,11 +1,11 @@
 {
   "$schema": "https://github.com/longbridge/gpui-component/raw/refs/heads/main/.theme-schema.json",
-  "name": "Caelestia",
+  "name": "Bygones",
   "author": "Unrectified",
-  "url": "https://github.com/caelestia-dots/cli",
+  "url": "https://github.com/Lexiphea/cli",
   "themes": [
     {
-      "name": "Caelestia",
+      "name": "Bygones",
       "mode": "{{ $mode }}",
       "colors": {
         "accent.background": "{{ $surfaceContainerHigh }}",

@@ -1,6 +1,6 @@
 {
     "theme": {
-        "colorScheme": "~/.config/qtengine/caelestia.colors",
+        "colorScheme": "~/.config/qtengine/bygones.colors",
         "iconTheme": "Papirus-{{ $mode }}",
         "style": "Darkly",
         "font": {

@@ -9,9 +9,9 @@ Run `blood check` and `blood test` after edits (both auto-sync disk).
   thumbnail's bytes name its scheme cache. Don't change them by accident.
 - `target/bygones` is the live binary (`~/.local/bin/bygones` links to it) and `./build` replaces it.
   Build experiments with `BLOOD_CC=$PWD/static-cc blood build -o target/new`, and test one with
-  `CLI=$PWD/target/new` before `tests/test.sh`, `tests/toggle.sh` or `tests/compare.sh`.
+  `CLI=$PWD/target/new` before `tests/test.sh` or `tests/compare.sh`.
 - Leave `XDG_CACHE_HOME` unset when building, or `package.lock` fails to verify.
-- After a change, run `blood test`, `blood test --release`, `tests/test.sh`, `tests/toggle.sh`, and
+- After a change, run `blood test`, `blood test --release`, `tests/test.sh`, and
   `tests/compare.sh` with and without `-c`, with `OLD` set to a build from before the change.
 - `png` and `jpeg_thumb` must answer `.None` for anything unsupported or damaged, so the
   `image` package decodes it or reports the error. Test changes with damaged files too.

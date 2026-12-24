@@ -18,21 +18,7 @@ JOBS=${JOBS:-6}
 # Files in $SB/fake steer them.
 fakes() {
     # These are links to one shared shim, so replace rather than write through them
-    rm -f "$1"/{qs,slurp,gpu-screen-recorder,notify-send,gdbus,wl-copy,dbus-send,xdg-open}
-    cat > "$1/qs" <<'SH'
-#!/bin/bash
-echo "qs$(printf ' %q' "$@")" >> "$SHIM_LOG"
-fake=$TMPDIR/../fake
-shift 2
-case $1 in
-    list) if [[ -e $fake/list ]]; then cat "$fake/list"; else echo "No running instances for this config"; fi
-        [[ ! -e $fake/list-fails ]] || { echo "no luck" >&2; exit 3; } ;;
-    kill) rm -f "$fake/list" ;;
-    log | -n) printf 'one\nCannot open: file://%s/imagecache/x.png\n\ntwo %s\nno newline' "$XDG_CACHE_HOME/bygones" "$*" ;;
-    ipc) echo "asked: $*" ;;
-esac
-exit "$(cat "$fake/exit" 2> /dev/null || echo 0)"
-SH
+    rm -f "$1"/{bygones-shell,systemctl,journalctl,slurp,gpu-screen-recorder,notify-send,gdbus,wl-copy,dbus-send,xdg-open}
     cat > "$1/slurp" <<'SH'
 #!/bin/bash
 echo "slurp$(printf ' %q' "$@")" >> "$SHIM_LOG"
@@ -52,7 +38,10 @@ SH
     for c in gdbus wl-copy dbus-send xdg-open; do
         printf '#!/bin/bash\necho "%s$(printf " %%q" "$@")" >> "$SHIM_LOG"\n[[ $# != 2 ]] || cat >> "$SHIM_LOG"\n' $c > "$1/$c"
     done
-    chmod +x "$1"/{qs,slurp,gpu-screen-recorder,notify-send,gdbus,wl-copy,dbus-send,xdg-open}
+    for c in bygones-shell systemctl journalctl; do
+        printf '#!/bin/bash\necho "%s$(printf " %%q" "$@")" >> "$SHIM_LOG"\necho "asked: $*"\nexit "$(cat "$TMPDIR/../fake/exit" 2> /dev/null || echo 0)"\n' $c > "$1/$c"
+    done
+    chmod +x "$1"/{bygones-shell,systemctl,journalctl,slurp,gpu-screen-recorder,notify-send,gdbus,wl-copy,dbus-send,xdg-open}
 }
 if [[ -z ${SHARD:-} ]]; then
     ensure_template
@@ -213,22 +202,14 @@ case_ "wallpaper -r missing" wallpaper -r /nope
 SETUP=hooks case_ "wallpaper -f hooks" wallpaper -f "$WALLS/b-139.jpg"
 SETUP=invalid case_ "wallpaper -f invalid config" wallpaper -f "$WALLS/b-139.jpg"
 
-qs_exit() { mkdir "$SB/fake" && echo 7 > "$SB/fake/exit"; }
-# Two instances with PIDs that don't exist
-qs_running() { mkdir "$SB/fake" && echo '[{"pid": 4194301}, {"pid": 4194302}, {"id": "x"}]' > "$SB/fake/list"; }
-qs_garbage() { mkdir "$SB/fake" && echo 'what?' > "$SB/fake/list"; }
-qs_list_fails() { mkdir "$SB/fake" && touch "$SB/fake/list-fails"; }
-for a in "" -d -s -l -k -r "-r -d" "-l --log-rules a=b" "--log-rules a=b" "drawers toggle launcher" "drawers" "-d x y" "--nope"; do
+shell_exit() { mkdir "$SB/fake" && echo 7 > "$SB/fake/exit"; }
+for a in "" -d -s -l -k -r "-r -d" "drawers toggle launcher" "drawers" "-d x y" "--nope"; do
     # shellcheck disable=SC2086
     case_ "shell $a" shell $a
 done
 for a in "" -k -s -l "a b"; do
     # shellcheck disable=SC2086
-    SETUP=qs_exit case_ "shell $a, qs fails" shell $a
-done
-for s in qs_running qs_garbage qs_list_fails; do
-    SETUP=$s case_ "shell -k, $s" shell -k
-    SETUP=$s case_ "shell -r, $s" shell -r
+    SETUP=shell_exit case_ "shell $a, which fails" shell $a
 done
 
 # A private PID namespace, kept up long enough for the supervisor to finish

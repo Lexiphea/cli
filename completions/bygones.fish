@@ -7,7 +7,7 @@ function __bygones_seen
 end
 set -l seen __bygones_seen
 
-set -l commands shell scheme record wallpaper toggle
+set -l commands shell scheme record wallpaper
 set -l not_seen "not $seen $commands"
 
 # Disable file completions
@@ -21,7 +21,6 @@ complete -c bygones -n $not_seen -a 'shell' -d 'Start the shell or message it'
 complete -c bygones -n $not_seen -a 'scheme' -d 'Manage the colour scheme'
 complete -c bygones -n $not_seen -a 'record' -d 'Start a screen recording'
 complete -c bygones -n $not_seen -a 'wallpaper' -d 'Manage the wallpaper'
-complete -c bygones -n $not_seen -a 'toggle' -d 'Switch between the Rust shell and Quickshell'
 
 # Shell
 set -l commands mpris drawers wallpaper notifs
@@ -30,7 +29,6 @@ complete -c bygones -n $not_seen -s 'd' -l 'daemon' -d 'Start the shell detached
 complete -c bygones -n $not_seen -s 'r' -l 'restart' -d 'Kill and restart the shell'
 complete -c bygones -n $not_seen -s 's' -l 'show' -d 'Print all IPC commands'
 complete -c bygones -n $not_seen -s 'l' -l 'log' -d 'Print the shell log'
-complete -c bygones -n $not_seen -l 'log-rules' -d 'Log rules to apply'
 complete -c bygones -n $not_seen -a 'mpris' -d 'Mpris control'
 complete -c bygones -n $not_seen -a 'drawers' -d 'Toggle drawers'
 complete -c bygones -n $not_seen -a 'wallpaper' -d 'Wallpaper control (for internal use)'
@@ -63,7 +61,6 @@ complete -c bygones -n $not_seen -a 'toggle' -d 'Toggle a drawer'
 
 # Query the running shell only when completing the drawer name.
 function __bygones_drawers
-    # qs writes diagnostics to stdout when no shell is running.
     set -l drawers (bygones shell drawers list 2>/dev/null)
     and printf '%s\n' $drawers
 end

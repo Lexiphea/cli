@@ -103,11 +103,11 @@ fn plan_wallpaper(mut c: Ctx, args: Vec<str>) -> Next needs { Sys, std.tasks.Tas
     .Done
 }
 
-fn plan_shell(mut c: Ctx, args: Vec<str>) -> Next needs { Rec } fails { Stop } {
+fn plan_shell(args: Vec<str>) -> Next needs { Rec } fails { Stop } {
     let o = parse_args(args.view_of()[1..], [
-        flag('d', "daemon"), flag('r', "restart"), flag('s', "show"), flag('l', "log"), flag('k', "kill"), value(0, "log-rules"),
+        flag('d', "daemon"), flag('r', "restart"), flag('s', "show"), flag('l', "log"), flag('k', "kill"),
     ], true)?
-    run_shell(mut c, o)?
+    run_shell(o)?
     .Done
 }
 
@@ -125,12 +125,7 @@ fn plan(mut c: Ctx, args: Vec<str>) -> Next needs { Rec, std.tasks.Tasks } fails
     let cmd = args[0]
     if cmd == "scheme" { return plan_scheme(mut c, args)? }
     if cmd == "wallpaper" { return plan_wallpaper(mut c, args)? }
-    if cmd == "shell" { return plan_shell(mut c, args)? }
-    if cmd == "toggle" {
-        let _ = parse_args(args.view_of()[1..], [], false)?
-        toggle_shell(mut c)?
-        return .Done
-    }
+    if cmd == "shell" { return plan_shell(args)? }
     if cmd == "record" { return plan_record(c, args)? }
     if cmd.starts_with("-") {
         // `-v` wins over anything after it, as argparse runs no command then
@@ -138,7 +133,7 @@ fn plan(mut c: Ctx, args: Vec<str>) -> Next needs { Rec, std.tasks.Tasks } fails
         c.print("bygones-cli $VERSION")
         return .Done
     }
-    fail Stop.Usage { msg: "argument COMMAND: invalid choice: '$cmd' (choose from 'shell', 'toggle', 'scheme', 'wallpaper', 'record')" }
+    fail Stop.Usage { msg: "argument COMMAND: invalid choice: '$cmd' (choose from 'shell', 'scheme', 'wallpaper', 'record')" }
 }
 
 fn help(args: Vec<str>) -> str {
@@ -150,7 +145,6 @@ fn help(args: Vec<str>) -> str {
     else if cmd == "scheme" { HELP_SCHEME }
     else if cmd == "wallpaper" { HELP_WALLPAPER }
     else if cmd == "shell" { HELP_SHELL }
-    else if cmd == "toggle" { HELP_TOGGLE }
     else if cmd == "record" { HELP_RECORD }
     else { HELP_BYGONES }
 }

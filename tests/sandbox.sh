@@ -99,7 +99,7 @@ EOF
     # Zed's theme as a symlink: apply_zed must replace it with a regular file
     mkdir -p "$SB/config/zed/themes"
     echo old > "$SB/config/zed/old.json"
-    ln -s ../old.json "$SB/config/zed/themes/caelestia.json"
+    ln -s ../old.json "$SB/config/zed/themes/bygones.json"
 
     # Media made from a real wallpaper: an animated GIF, an uncached PNG, and a tiny PNG the size filter drops
     local src=$WALLS/b-139.jpg
@@ -146,8 +146,8 @@ EOF
     rm -rf "$SB/state/bygones/sequences.txt" "$SB/config/hypr" "$SB/config/spicetify" "$SB/config/btop" \
         "$SB/config/cava" "$SB/data/PandoraLauncher" "$SB/data/warp-terminal" "$SB/config/nvtop" \
         "$SB/config/htop" "$SB/config/fuzzel" "$SB/state/bygones/theme"
-    rm -f "$SB/config/zed/themes/caelestia.json"
-    ln -s ../old.json "$SB/config/zed/themes/caelestia.json"
+    rm -f "$SB/config/zed/themes/bygones.json"
+    ln -s ../old.json "$SB/config/zed/themes/bygones.json"
     set_current_wall "$WALLS/wallhaven-rq6qp7.jpg" "$TPL"
     : > "$SB/pts/0"
     : > "$SB/pts/1"
