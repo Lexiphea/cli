@@ -10,8 +10,8 @@ Run `blood check` and `blood test` after edits (both auto-sync disk).
 - `target/caelestia` is the live binary (`~/.local/bin/caelestia` links to it). Build
   experiments with `-o target/new`. `parity.sh` always tests `target/caelestia`.
 - Leave `XDG_CACHE_HOME` unset when building, or `package.lock` fails to verify.
-- After a change, run `blood test`, `blood test --release`, `./parity.sh`, `./parity.sh -c`
-  and `../rs/test.sh`. `parity.sh` needs a release build of `../rs`.
+- After a change, run `blood test`, `blood test --release`, `./parity.sh`, `./parity.sh -c`,
+  `./toggle_test.sh` and `../rs/test.sh`. `parity.sh` needs a release build of `../rs`.
 - `png` and `jpeg_thumb` must answer `.None` for anything unsupported or damaged, so the
   `image` package decodes it or reports the error. Test changes with damaged files too.
 - Only fork while there are no other threads. Batch previews run on threads.

@@ -102,7 +102,9 @@ case_() { # name, args
     ((seen++ % JOBS == SHARD)) || return 0
     one "$RUST" "$O/rust" "$@"
     one "$BLOOD" "$O/blood" "$@"
-    sed -i '/^Powered by Blood$/d' "$O/blood.out" # in the main help, to tell the two apart
+    # Only this one has `toggle`, and only its main help names Blood
+    sed -i '/^Powered by Blood$/d; /^    toggle  /d' "$O/blood.out"
+    sed -i "s/'toggle', //" "$O/blood.err"
     for k in out err exit cmds tree; do cmp -s "$O/rust.$k" "$O/blood.$k" || bad+=" $k"; done
     if [[ -z $bad ]]; then
         pass=$((pass + 1))

@@ -15,6 +15,7 @@ subcommands:
 
   COMMAND        the subcommand to run
     shell        start or message the shell
+    toggle       switch between the Rust shell and Quickshell
     scheme       manage the colour scheme
     wallpaper    manage the wallpaper
     record       start a screen recording"#
@@ -94,6 +95,13 @@ options:
   -l, --log          print the shell log
   -k, --kill         kill the shell
   --log-rules RULES  log rules to apply"#
+
+pub const HELP_TOGGLE: str = r#"usage: caelestia toggle [-h]
+
+Switch between the Rust shell and Quickshell. The shell restarts.
+
+options:
+  -h, --help  show this help message and exit"#
 
 pub const HELP_RECORD: str = r#"usage: caelestia record [-h] [-r [REGION]] [-w WINDOW] [-W WORKSPACE] [-s] [-p] [-c]
 

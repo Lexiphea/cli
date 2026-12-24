@@ -1,4 +1,5 @@
-/// `caelestia shell`: start, stop or message the Rust shell, or the Quickshell config when the Rust one is not installed.
+/// `caelestia shell`: start, stop or message the Rust shell, or the Quickshell config when
+/// `caelestia toggle` chose it or the Rust one is not installed. `caelestia toggle`: switch between the two.
 namespace caelestia
 
 fn cannot_run(e: std.os.Errno) -> Stop { Stop.Fail { msg: "cannot run qs: ${errno_text(e.code)}" } }
@@ -23,24 +24,122 @@ fn exec_program(argv: Vec<str>) needs { Sys, std.sys.ProcSys } fails { Stop } {
 /// Replace this process with `qs -c caelestia <args>`.
 fn exec_qs(args: [str]) needs { Sys, std.sys.ProcSys } fails { Stop } { exec_program(qs(args))? }
 
-/// The Rust shell's binary, if it is installed.
+const SHELL_UNIT: str = "caelestia-shell.service"
+
+fn rust_binary(p: Paths) -> str { "${p.home}/.local/bin/caelestia-rs" }
+
+/// Makes the service run Quickshell instead of the Rust shell. `caelestia toggle` adds and removes it, and its
+/// presence is what tells every command which shell was chosen.
+fn quickshell_unit(p: Paths) -> str { "${p.config}/systemd/user/$SHELL_UNIT.d/60-quickshell.conf" }
+
+const QUICKSHELL: str = "/usr/bin/qs"
+
+const QUICKSHELL_UNIT: str = r#"# Written by `caelestia toggle`, which removes it to go back to the Rust shell
+[Service]
+Environment=QML2_IMPORT_PATH=%E/quickshell/caelestia/build/qml:
+Environment=CAELESTIA_LIB_DIR=%E/quickshell/caelestia/build/lib
+ExecStart=
+ExecStart=/usr/bin/qs -c caelestia -n
+"#
+
+fn is_program(path: str) -> bool needs { Sys } { is_file(path) && path_mode(path) & 0o111 != 0 }
+
+/// The Rust shell's binary, if it is installed and `caelestia toggle` has not chosen Quickshell.
 fn rust_shell(p: Paths) -> Option<str> needs { Sys } {
-    let bin = "${p.home}/.local/bin/caelestia-rs"
-    if path_mode(bin) & 0o111 != 0 { .Some(bin) } else { .None }
+    let bin = rust_binary(p)
+    if is_program(bin) && !exists(quickshell_unit(p)) { .Some(bin) } else { .None }
+}
+
+fn shell_name(rust: bool) -> str { if rust { "the Rust shell" } else { "Quickshell" } }
+
+/// Fail unless everything the service needs to run this shell is there.
+fn check_installed(p: Paths, rust: bool) needs { Sys } fails { Stop } {
+    if rust {
+        let bin = rust_binary(p)
+        if !is_program(bin) { fail Stop.Fail { msg: "the Rust shell is not installed: there is no $bin" } }
+        return
+    }
+    if !is_program(QUICKSHELL) { fail Stop.Fail { msg: "Quickshell is not installed: there is no $QUICKSHELL" } }
+    let folder = "${p.config}/quickshell/caelestia"
+    if !exists("$folder/shell.qml") { fail Stop.Fail { msg: "the Quickshell version is not installed: there is no $folder/shell.qml" } }
+    for part in ["build/qml/Caelestia/qmldir", "build/lib"] {
+        if !exists("$folder/$part") { fail Stop.Fail { msg: "the Quickshell version is not built: there is no $folder/$part" } }
+    }
+}
+
+/// The lock screen is part of the shell, and dies with it.
+fn check_unlocked() needs { Sys } fails { Stop } {
+    let answer = try {
+        let (_, text) = run_output(["hyprctl", "locked"], Spawn { stderr: .Null })?
+        std.text.from_utf8_lossy(text).trim()
+    } catch { std.os.Errno { .. } => "" }
+    if answer == "true" { fail Stop.Fail { msg: "the screen is locked: unlock it first" } }
+    if answer != "false" { fail Stop.Fail { msg: "cannot tell whether the screen is locked: `hyprctl locked` gave no answer" } }
+}
+
+fn systemctl(args: [str]) needs { Sys } fails { Stop } {
+    let argv: Vec<str> = ["systemctl", "--user"]
+    for a in args { argv.push(a.clone()) }
+    let exit = try { run_status(argv, Spawn {})? } catch { std.os.Errno { code } => fail Stop.Fail { msg: "cannot run systemctl: ${errno_text(code)}" } }
+    if !succeeded(exit) { fail Stop.Fail { msg: "systemctl ${args[0]}: ${exit_text(exit)}" } }
+}
+
+/// Wait until the shell answers: systemd counts one that crashes right away as started.
+fn wait_for_answer(p: Paths, rust: bool) needs { Sys } fails { Stop } {
+    let ask: Vec<str> = if rust { [rust_binary(p), "--plain", "show"] } else { qs(["ipc", "show"]) }
+    let end = std.sys.Clock.now() + 10 * 1_000_000_000
+    while std.sys.Clock.now() < end {
+        if (try run_status(ask, Spawn { stdout: .Null, stderr: .Null })) is .Ok(exit) && succeeded(exit) { return }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    fail Stop.Fail { msg: "it does not answer, see `journalctl --user -u $SHELL_UNIT`" }
+}
+
+/// Make the service run this shell, and restart it.
+fn choose_shell(p: Paths, rust: bool) needs { Sys } fails { Stop } {
+    let unit = quickshell_unit(p)
+    try {
+        if !rust { atomic_write(unit, QUICKSHELL_UNIT)? } else if exists(unit) { std.os.unlink(unit)? }
+    } catch { std.os.Errno { code } => fail Stop.Fail { msg: "$unit: ${errno_text(code)}" } }
+    systemctl(["daemon-reload"])?
+    // A shell that kept crashing would otherwise not be started again
+    let _ = try run_status(["systemctl", "--user", "reset-failed", SHELL_UNIT], Spawn { stderr: .Null })
+    systemctl(["restart", SHELL_UNIT])?
+    wait_for_answer(p, rust)?
+}
+
+/// Swap the Rust shell for the Quickshell version, or back.
+pub fn toggle_shell(mut c: Ctx) needs { Sys } fails { Stop } {
+    let rust = exists(quickshell_unit(c.p))
+    check_installed(c.p, rust)?
+    check_unlocked()?
+    let name = shell_name(rust)
+    let failed: Option<str> = try {
+        choose_shell(c.p, rust)?
+        .None
+    } catch { e => .Some(stop_text(e)) }
+    if failed is .Some(why) {
+        let old = shell_name(!rust)
+        let now = try {
+            choose_shell(c.p, !rust)?
+            "went back to $old"
+        } catch { e => "going back to $old failed too: ${stop_text(e)}" }
+        fail Stop.Fail { msg: "cannot switch to $name: $why\n$now" }
+    }
+    c.print("Now running $name")
 }
 
 fn rust_command(move bin: str, o: Opts) -> Vec<str> {
-    let unit = "caelestia-shell.service"
     if o.has("show") { return [bin, "--plain", "show"] }
-    if o.has("log") { return ["journalctl", "--user", "-b", "-o", "cat", "-u", unit] }
+    if o.has("log") { return ["journalctl", "--user", "-b", "-o", "cat", "-u", SHELL_UNIT] }
     if o.has("kill") { return [bin, "quit"] }
-    if o.has("restart") { return ["systemctl", "--user", "restart", unit] }
+    if o.has("restart") { return ["systemctl", "--user", "restart", SHELL_UNIT] }
     if o.rest.len() > 0 {
         let argv: Vec<str> = [bin, "--plain"]
         argv.append_cloned(o.rest)
         return argv
     }
-    if o.has("daemon") { return ["systemctl", "--user", "start", unit] }
+    if o.has("daemon") { return ["systemctl", "--user", "start", SHELL_UNIT] }
     [bin]
 }
 
@@ -62,6 +161,10 @@ pub fn run_shell(mut c: Ctx, o: Opts) needs { Sys, std.sys.ProcSys } fails { Sto
         return print_filtered(qs(args), noise)?
     }
     if o.has("kill") { return stop_instances()? }
+    // Only the service has the import paths of the Quickshell version that `caelestia toggle` chose
+    if exists(quickshell_unit(c.p)) && (o.has("restart") || (o.has("daemon") && o.rest.is_empty())) {
+        exec_program(["systemctl", "--user", if o.has("restart") { "restart" } else { "start" }, SHELL_UNIT])?
+    }
     // Wait for the old instances to exit first, otherwise `-n` silently skips the relaunch
     if o.has("restart") { stop_instances()? } else if o.rest.len() > 0 { return message(mut c, o.rest)? }
     let args: Vec<str> = ["-n"]
