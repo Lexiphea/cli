@@ -21,7 +21,7 @@ Install [`blood`](https://blood-lang.org) 0.0.19, `clang`, glibc's static librar
 [dependencies](#dependencies), then build it and link the binary onto your `PATH`:
 
 ```sh
-git clone https://github.com/Lexiphea/cli.git bygones-cli && cd bygones-cli
+git clone https://github.com/Lexiphea/bygones-cli.git && cd bygones-cli
 ./build
 ln -s "$PWD/target/caelestia" ~/.local/bin/caelestia
 sudo cp completions/caelestia.fish /usr/share/fish/vendor_completions.d/caelestia.fish
