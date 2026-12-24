@@ -7,7 +7,7 @@
 #   - logging shims first on PATH for every external command the theme code runs
 # Hyprland stays reachable for the read-only `status` and `monitors` requests; nothing ported writes to it.
 
-ROOT=${CAELESTIA_SANDBOX_ROOT:-/tmp/caelestia-cli-sandbox}
+ROOT=${CAELESTIA_SANDBOX_ROOT:-/tmp/bygones-cli-sandbox}
 SB=$ROOT/sb # live sandbox; always the same path so symlink targets and file contents match between runs
 TPL=$ROOT/tpl
 BIN=$ROOT/bin

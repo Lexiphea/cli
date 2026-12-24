@@ -414,9 +414,9 @@ pub fn pids_by_name(name: str) -> Vec<i32> needs { std.sys.Process, std.os.Libc 
     out
 }
 
-/// `notify-send -a caelestia-cli ...`, waiting for it. Returns its trimmed stdout.
+/// `notify-send -a bygones-cli ...`, waiting for it. Returns its trimmed stdout.
 pub fn notify(args: Vec<str>) -> str needs { std.sys.Process, std.os.Libc, Posix } fails { std.os.Errno, Stop } {
-    let argv: Vec<str> = ["notify-send", "-a", "caelestia-cli"]
+    let argv: Vec<str> = ["notify-send", "-a", "bygones-cli"]
     argv.append_cloned(args)
     let (exit, out) = run_output(argv, Spawn {})?
     if !succeeded(exit) { fail Stop.Fail { msg: "notify-send failed: ${exit_text(exit)}" } }

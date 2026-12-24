@@ -355,7 +355,7 @@ fn child_line(mut child: std.sys.IoChild, mut buf: std.bytes.Bytes) -> Option<st
 fn saved_notification(path: str) needs { Rec } fails { std.os.Errno, Stop } {
     let saved = saved_identity(path)?
     let shown = spawn([
-        "notify-send", "-a", "caelestia-cli", "-p", "--action=watch=Watch", "--action=open=Open", "--action=delete=Delete",
+        "notify-send", "-a", "bygones-cli", "-p", "--action=watch=Watch", "--action=open=Open", "--action=delete=Delete",
         "Recording stopped", "Recording saved in $path",
     ], Spawn { stdin: .Null, stdout: .Capture, stderr: .Null, detached: true })?
     // It prints the notification's ID first and the selected action later

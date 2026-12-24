@@ -135,6 +135,7 @@ fn plan(mut c: Ctx, args: Vec<str>) -> Next needs { Rec, std.tasks.Tasks } fails
     if cmd.starts_with("-") {
         // `-v` wins over anything after it, as argparse runs no command then
         let _ = parse_args(args.view_of()[..1], [flag('v', "version")], true)?
+        // Quickshell's About page looks for this name
         c.print("caelestia-cli $VERSION")
         return .Done
     }
