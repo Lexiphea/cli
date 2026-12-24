@@ -1,4 +1,4 @@
-# cli
+# bygones-cli
 
 A fork of [caelestia-dots/cli](https://github.com/caelestia-dots/cli) in [Blood](https://blood-lang.org): the main
 control script for the desktop in [Lexiphea/lexiphea-dotfiles](https://github.com/Lexiphea/lexiphea-dotfiles), where
@@ -21,7 +21,7 @@ Install [`blood`](https://blood-lang.org) 0.0.19, `clang`, glibc's static librar
 [dependencies](#dependencies), then build it and link the binary onto your `PATH`:
 
 ```sh
-git clone https://github.com/Lexiphea/cli.git && cd cli
+git clone https://github.com/Lexiphea/cli.git bygones-cli && cd bygones-cli
 ./build
 ln -s "$PWD/target/bygones" ~/.local/bin/bygones
 sudo cp completions/bygones.fish /usr/share/fish/vendor_completions.d/bygones.fish
