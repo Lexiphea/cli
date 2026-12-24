@@ -1,6 +1,6 @@
 #!/bin/bash
-# Median wall time of the caelestia binary for the hot commands, with warm caches. Runs inside the sandbox.
-# Usage: tests/bench.sh [runs] [binary]   (default 21 runs, target/caelestia)
+# Median wall time of the bygones binary for the hot commands, with warm caches. Runs inside the sandbox.
+# Usage: tests/bench.sh [runs] [binary]   (default 21 runs, target/bygones)
 set -euo pipefail
 source "$(dirname "$0")/sandbox.sh"
 RUNS=${1:-21}

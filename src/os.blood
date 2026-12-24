@@ -78,18 +78,18 @@ pub fn Paths.from_env() -> Paths needs { std.sys.Env, std.sys.Process } {
     let state = env_dir("XDG_STATE_HOME", home, ".local/state")
     let cache = env_dir("XDG_CACHE_HOME", home, ".cache")
     let pictures = env_dir("XDG_PICTURES_DIR", home, "Pictures")
-    let wallpapers = match std.sys.Env.var("CAELESTIA_WALLPAPERS_DIR") {
+    let wallpapers = match std.sys.Env.var("BYGONES_WALLPAPERS_DIR") {
         .Some(v) => clean_path(v),
         .None => "$pictures/Wallpapers",
     }
-    // <checkout>/target/caelestia: templates and static schemes come from the same checkout
+    // <checkout>/target/bygones: templates and static schemes come from the same checkout
     let exe = std.sys.Process.self_path() ?? ""
     let root = exe
     for _ in 0..2u64 { root = std.path.parent(root) ?? "" }
     Paths {
-        c_config: "$config/caelestia",
-        c_state: "$state/caelestia",
-        c_cache: "$cache/caelestia",
+        c_config: "$config/bygones",
+        c_state: "$state/bygones",
+        c_cache: "$cache/bygones",
         cli_data: "$root/src/data",
         home,
         config,

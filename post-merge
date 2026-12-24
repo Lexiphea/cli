@@ -1,8 +1,8 @@
 #!/bin/sh
 # Git post-merge hook for the dotfiles repo, linked into its .git/hooks by setup-dotfiles.sh.
-# ~/.local/bin/caelestia runs the build output directly, so rebuild it whenever a pull moves this
+# ~/.local/bin/bygones runs the build output directly, so rebuild it whenever a pull moves this
 # submodule. Update the submodule first: a plain `git pull` leaves it on the old commit.
 git diff --quiet ORIG_HEAD HEAD -- bygones-cli && exit 0
 git submodule update --init bygones-cli || exit 0
-echo "bygones-cli changed, rebuilding the caelestia binary..."
-bygones-cli/build || echo "caelestia: build failed, the previous binary is still in place" >&2
+echo "bygones-cli changed, rebuilding the bygones binary..."
+bygones-cli/build || echo "bygones: build failed, the previous binary is still in place" >&2

@@ -1,5 +1,5 @@
-/// `caelestia shell`: start, stop or message the Rust shell, or the Quickshell config when
-/// `caelestia toggle` chose it or the Rust one is not installed. `caelestia toggle`: switch between the two.
+/// `bygones shell`: start, stop or message the Rust shell, or the Quickshell config when
+/// `bygones toggle` chose it or the Rust one is not installed. `bygones toggle`: switch between the two.
 namespace bygones
 
 fn cannot_run(e: std.os.Errno) -> Stop { Stop.Fail { msg: "cannot run qs: ${errno_text(e.code)}" } }
@@ -28,13 +28,13 @@ const SHELL_UNIT: str = "caelestia-shell.service"
 
 fn rust_binary(p: Paths) -> str { "${p.home}/.local/bin/bygones-shell" }
 
-/// Makes the service run Quickshell instead of the Rust shell. `caelestia toggle` adds and removes it, and its
+/// Makes the service run Quickshell instead of the Rust shell. `bygones toggle` adds and removes it, and its
 /// presence is what tells every command which shell was chosen.
 fn quickshell_unit(p: Paths) -> str { "${p.config}/systemd/user/$SHELL_UNIT.d/60-quickshell.conf" }
 
 const QUICKSHELL: str = "/usr/bin/qs"
 
-const QUICKSHELL_UNIT: str = r#"# Written by `caelestia toggle`, which removes it to go back to the Rust shell
+const QUICKSHELL_UNIT: str = r#"# Written by `bygones toggle`, which removes it to go back to the Rust shell
 [Service]
 Environment=QML2_IMPORT_PATH=%E/quickshell/caelestia/build/qml:
 Environment=CAELESTIA_LIB_DIR=%E/quickshell/caelestia/build/lib
@@ -44,7 +44,7 @@ ExecStart=/usr/bin/qs -c caelestia -n
 
 fn is_program(path: str) -> bool needs { Sys } { is_file(path) && path_mode(path) & 0o111 != 0 }
 
-/// The Rust shell's binary, if it is installed and `caelestia toggle` has not chosen Quickshell.
+/// The Rust shell's binary, if it is installed and `bygones toggle` has not chosen Quickshell.
 fn rust_shell(p: Paths) -> Option<str> needs { Sys } {
     let bin = rust_binary(p)
     if is_program(bin) && !exists(quickshell_unit(p)) { .Some(bin) } else { .None }
@@ -161,7 +161,7 @@ pub fn run_shell(mut c: Ctx, o: Opts) needs { Sys, std.sys.ProcSys } fails { Sto
         return print_filtered(qs(args), noise)?
     }
     if o.has("kill") { return stop_instances()? }
-    // Only the service has the import paths of the Quickshell version that `caelestia toggle` chose
+    // Only the service has the import paths of the Quickshell version that `bygones toggle` chose
     if exists(quickshell_unit(c.p)) && (o.has("restart") || (o.has("daemon") && o.rest.is_empty())) {
         exec_program(["systemctl", "--user", if o.has("restart") { "restart" } else { "start" }, SHELL_UNIT])?
     }

@@ -1,10 +1,10 @@
 /// `-h` output of each command, trimmed of its final newline.
 namespace bygones
 
-pub const HELP_CAELESTIA: str = r#"usage: caelestia [-h] [-v] COMMAND ...
+pub const HELP_BYGONES: str = r#"usage: bygones [-h] [-v] COMMAND ...
 
 Powered by Blood
-Main control script for the Caelestia dotfiles
+Main control script for the Bygones desktop
 
 options:
   -h, --help     show this help message and exit
@@ -20,7 +20,7 @@ subcommands:
     wallpaper    manage the wallpaper
     record       start a screen recording"#
 
-pub const HELP_SCHEME: str = r#"usage: caelestia scheme [-h] {list,get,set} ...
+pub const HELP_SCHEME: str = r#"usage: bygones scheme [-h] {list,get,set} ...
 
 options:
   -h, --help      show this help message and exit
@@ -31,7 +31,7 @@ subcommands:
     get           get scheme properties
     set           set the current scheme"#
 
-pub const HELP_SCHEME_LIST: str = r#"usage: caelestia scheme list [-h] [-n] [-f] [-m] [-v]
+pub const HELP_SCHEME_LIST: str = r#"usage: bygones scheme list [-h] [-n] [-f] [-m] [-v]
 
 options:
   -h, --help      show this help message and exit
@@ -40,7 +40,7 @@ options:
   -m, --modes     list scheme modes
   -v, --variants  list scheme variants"#
 
-pub const HELP_SCHEME_GET: str = r#"usage: caelestia scheme get [-h] [-n] [-f] [-m] [-v]
+pub const HELP_SCHEME_GET: str = r#"usage: bygones scheme get [-h] [-n] [-f] [-m] [-v]
 
 options:
   -h, --help     show this help message and exit
@@ -49,23 +49,23 @@ options:
   -m, --mode     print the current scheme mode
   -v, --variant  print the current scheme variant"#
 
-pub const HELP_SCHEME_SET: str = r#"usage: caelestia scheme set [-h] [--notify] [-r] [-n NAME] [-f FLAVOUR]
-                            [-m {dark,light}] [-v VARIANT]
+pub const HELP_SCHEME_SET: str = r#"usage: bygones scheme set [-h] [--notify] [-r] [-n NAME] [-f FLAVOUR]
+                          [-m {dark,light}] [-v VARIANT]
 
 options:
   -h, --help            show this help message and exit
   --notify              send a notification on error
   -r, --random          switch to a random scheme
-  -n, --name NAME       the name of the scheme to switch to (see `caelestia scheme list -n`)
+  -n, --name NAME       the name of the scheme to switch to (see `bygones scheme list -n`)
   -f, --flavour FLAVOUR
                         the flavour to switch to
   -m, --mode {dark,light}
                         the mode to switch to
   -v, --variant VARIANT
-                        the variant to switch to (see `caelestia scheme list -v`)"#
+                        the variant to switch to (see `bygones scheme list -v`)"#
 
-pub const HELP_WALLPAPER: str = r#"usage: caelestia wallpaper [-h] [-p [PATH ...]] [-r [DIR]] [-f FILE] [-n]
-                           [-t THRESHOLD] [-N]
+pub const HELP_WALLPAPER: str = r#"usage: bygones wallpaper [-h] [-p [PATH ...]] [-r [DIR]] [-f FILE] [-n]
+                         [-t THRESHOLD] [-N]
 
 options:
   -h, --help            show this help message and exit
@@ -81,8 +81,8 @@ options:
   -N, --no-smart        do not automatically change the scheme mode based on
                         wallpaper colour"#
 
-pub const HELP_SHELL: str = r#"usage: caelestia shell [-h] [-d] [-r] [-s] [-l] [-k] [--log-rules RULES]
-                       [message ...]
+pub const HELP_SHELL: str = r#"usage: bygones shell [-h] [-d] [-r] [-s] [-l] [-k] [--log-rules RULES]
+                     [message ...]
 
 positional arguments:
   message            a message to send to the shell
@@ -96,14 +96,14 @@ options:
   -k, --kill         kill the shell
   --log-rules RULES  log rules to apply"#
 
-pub const HELP_TOGGLE: str = r#"usage: caelestia toggle [-h]
+pub const HELP_TOGGLE: str = r#"usage: bygones toggle [-h]
 
 Switch between the Rust shell and Quickshell. The shell restarts.
 
 options:
   -h, --help  show this help message and exit"#
 
-pub const HELP_RECORD: str = r#"usage: caelestia record [-h] [-r [REGION]] [-w WINDOW] [-W WORKSPACE] [-s] [-p] [-c]
+pub const HELP_RECORD: str = r#"usage: bygones record [-h] [-r [REGION]] [-w WINDOW] [-W WORKSPACE] [-s] [-p] [-c]
 
 options:
   -h, --help            show this help message and exit

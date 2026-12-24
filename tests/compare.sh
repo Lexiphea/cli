@@ -8,7 +8,7 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 source "$here/sandbox.sh"
-OLD=$(realpath "${OLD:?an earlier build of caelestia to compare with}")
+OLD=$(realpath "${OLD:?an earlier build of bygones to compare with}")
 export OLD
 cold=
 if [[ ${1:-} == -c ]]; then cold=1; shift; fi
@@ -28,7 +28,7 @@ case $1 in
     list) if [[ -e $fake/list ]]; then cat "$fake/list"; else echo "No running instances for this config"; fi
         [[ ! -e $fake/list-fails ]] || { echo "no luck" >&2; exit 3; } ;;
     kill) rm -f "$fake/list" ;;
-    log | -n) printf 'one\nCannot open: file://%s/imagecache/x.png\n\ntwo %s\nno newline' "$XDG_CACHE_HOME/caelestia" "$*" ;;
+    log | -n) printf 'one\nCannot open: file://%s/imagecache/x.png\n\ntwo %s\nno newline' "$XDG_CACHE_HOME/bygones" "$*" ;;
     ipc) echo "asked: $*" ;;
 esac
 exit "$(cat "$fake/exit" 2> /dev/null || echo 0)"
@@ -81,13 +81,13 @@ pass=0 fail=0 seen=0
 # numbers and timestamps, so only their names count.
 tree() {
     (cd "$SB" && find . -printf '%y %m %p %l\n' | sort
-        find . -type f -not -path './cache/caelestia/hashes/*' -print0 | sort -z | xargs -0 sha256sum)
+        find . -type f -not -path './cache/bygones/hashes/*' -print0 | sort -z | xargs -0 sha256sum)
 }
 one() { # binary, output prefix, args
     local bin=$1 to=$2
     shift 2
     reset_sandbox
-    [[ -z $cold ]] || rm -rf "$SB/cache/caelestia"/*
+    [[ -z $cold ]] || rm -rf "$SB/cache/bygones"/*
     ${SETUP:-true}
     sandbox_run "${WRAP[@]}" "$bin" "$@" > "$to.out" 2> "$to.err"
     echo $? > "$to.exit"
@@ -113,25 +113,25 @@ case_() { # name, args
     fi
 }
 
-light() { printf '{"theme": {"enableZed": false}}' > "$SB/config/caelestia/cli.json"; }
-invalid() { printf '{nope' > "$SB/config/caelestia/cli.json"; }
-array() { printf '[]' > "$SB/config/caelestia/cli.json"; }
-bad_section() { printf '{"theme": 3}' > "$SB/config/caelestia/cli.json"; }
-bad_icon() { printf '{"theme": {"iconTheme": 3}}' > "$SB/config/caelestia/cli.json"; }
+light() { printf '{"theme": {"enableZed": false}}' > "$SB/config/bygones/cli.json"; }
+invalid() { printf '{nope' > "$SB/config/bygones/cli.json"; }
+array() { printf '[]' > "$SB/config/bygones/cli.json"; }
+bad_section() { printf '{"theme": 3}' > "$SB/config/bygones/cli.json"; }
+bad_icon() { printf '{"theme": {"iconTheme": 3}}' > "$SB/config/bygones/cli.json"; }
 hooks() {
-    printf '%s' '{"theme": {"iconThemeDark": "Tela", "discordClients": ["vesktop"], "enableCava": false, "postHook": "echo theme; env | grep ^SCHEME_ | sort"}, "wallpaper": {"postHook": "echo wall; env | grep -E \"^(SCHEME|WALL|THUMB)\" | sort"}}' > "$SB/config/caelestia/cli.json"
+    printf '%s' '{"theme": {"iconThemeDark": "Tela", "discordClients": ["vesktop"], "enableCava": false, "postHook": "echo theme; env | grep ^SCHEME_ | sort"}, "wallpaper": {"postHook": "echo wall; env | grep -E \"^(SCHEME|WALL|THUMB)\" | sort"}}' > "$SB/config/bygones/cli.json"
 }
 # A theme that can't be written is reported, and the rest still are
 blocked() { rm -rf "$SB/config/$1" && touch "$SB/config/$1"; }
 block_btop() { blocked btop; }
 block_fuzzel() { blocked fuzzel; }
 block_zed() { blocked zed; }
-no_scheme() { rm "$SB/state/caelestia/scheme.json"; }
-bad_scheme() { echo '{"name": 3}' > "$SB/state/caelestia/scheme.json"; }
-no_thumb() { rm "$SB/state/caelestia/wallpaper/thumbnail.jpg"; }
+no_scheme() { rm "$SB/state/bygones/scheme.json"; }
+bad_scheme() { echo '{"name": 3}' > "$SB/state/bygones/scheme.json"; }
+no_thumb() { rm "$SB/state/bygones/wallpaper/thumbnail.jpg"; }
 # With one of the pair current, only the other can be picked
-on_pair() { printf %s "$SB/walls/pair/current.jpg" > "$SB/state/caelestia/wallpaper/path.txt"; }
-no_wall() { rm -r "$SB/state/caelestia/wallpaper"; }
+on_pair() { printf %s "$SB/walls/pair/current.jpg" > "$SB/state/bygones/wallpaper/path.txt"; }
+no_wall() { rm -r "$SB/state/bygones/wallpaper"; }
 
 for a in "" "-h" "-v" "--version" "-vx" "nope" "--nope" "scheme" "scheme -h" "scheme nope" "scheme -x" "scheme list -h" \
     "scheme get -h" "scheme set -h" "wallpaper -h" "shell -h" "record -h" "scheme get -nx" "scheme get --name=x" \
@@ -235,9 +235,9 @@ done
 WRAP=(unshare --pid --fork --kill-child --mount-proc bash -c '"$@"; r=$?; sleep 1.3; exit $r' _)
 rec_fails() { mkdir "$SB/fake" && echo 9 > "$SB/fake/exit"; }
 rec_region() { mkdir "$SB/fake" && echo 300x200+10+20 > "$SB/fake/region"; }
-rec_args() { echo '{"record": {"extraArgs": ["-k", "hevc"]}}' > "$SB/config/caelestia/cli.json"; }
-rec_bad_args() { echo '{"record": {"extraArgs": ["-k", 3]}}' > "$SB/config/caelestia/cli.json"; }
-rec_bad_section() { echo '{"record": 3}' > "$SB/config/caelestia/cli.json"; }
+rec_args() { echo '{"record": {"extraArgs": ["-k", "hevc"]}}' > "$SB/config/bygones/cli.json"; }
+rec_bad_args() { echo '{"record": {"extraArgs": ["-k", 3]}}' > "$SB/config/bygones/cli.json"; }
+rec_bad_section() { echo '{"record": 3}' > "$SB/config/bygones/cli.json"; }
 for a in "" -s -r "-r 320x240+0+0" "-r nope" "-r 1x1+-5+-5" "-w 0x2a" "-W demo -s" "-W demo -r 1x1+0+0" -p "-p -c" "x" -w; do
     # shellcheck disable=SC2086
     case_ "record $a" record $a
@@ -249,9 +249,9 @@ for s in rec_args rec_bad_args rec_bad_section; do SETUP=$s case_ "record, $s" r
 
 # Stopping a recorder that is running. File names carry the time, so give them a fixed one.
 WRAP=(unshare --pid --fork --kill-child --mount-proc bash -c '
-    mkdir -p "$XDG_STATE_HOME/caelestia/record"
-    echo 41 > "$XDG_STATE_HOME/caelestia/record/notifid.txt"
-    bash -c "exec -a /x/gpu-screen-recorder bash -c \"trap \\\"echo done > \\\\\\\"\$XDG_STATE_HOME/caelestia/record/recording.mp4\\\\\\\"; exit\\\" TERM; while :; do sleep 0.01; done\"" 2> /dev/null &
+    mkdir -p "$XDG_STATE_HOME/bygones/record"
+    echo 41 > "$XDG_STATE_HOME/bygones/record/notifid.txt"
+    bash -c "exec -a /x/gpu-screen-recorder bash -c \"trap \\\"echo done > \\\\\\\"\$XDG_STATE_HOME/bygones/record/recording.mp4\\\\\\\"; exit\\\" TERM; while :; do sleep 0.01; done\"" 2> /dev/null &
     sleep 0.2
     "$@"; r=$?
     sleep 0.4

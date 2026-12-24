@@ -18,7 +18,7 @@ TARGET = Path(__file__).resolve().parent.parent / "target"
 
 @dataclass
 class Args(argparse.Namespace):
-    binary: Path = TARGET / "caelestia"
+    binary: Path = TARGET / "bygones"
     runs: int = 31
     files: list[Path] = field(default_factory=list)
 
@@ -30,7 +30,7 @@ def measure(binary: Path, wall: Path, runs: int) -> tuple[float, float]:
         cmd = [binary, "wallpaper", "-p", wall]
         expected = subprocess.check_output(cmd, env=env)
         # One input per cache. Leave the thumbnail, smart options and scheme intact.
-        (memo,) = (Path(tmp) / "caelestia/hashes").iterdir()
+        (memo,) = (Path(tmp) / "bygones/hashes").iterdir()
         stamp = memo.read_bytes()
         times: tuple[list[float], list[float]] = ([], [])
         for i in range(runs):

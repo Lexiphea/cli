@@ -2,7 +2,7 @@
 
 A fork of [caelestia-dots/cli](https://github.com/caelestia-dots/cli) in [Blood](https://blood-lang.org): the main
 control script for the desktop in [Lexiphea/lexiphea-dotfiles](https://github.com/Lexiphea/lexiphea-dotfiles), where
-it lives as a submodule. The command is still called `caelestia`, with the same commands, config and templates.
+it lives as a submodule. The command is `bygones`, with the same subcommands, config and templates.
 
 <details><summary id="dependencies">External dependencies</summary>
 
@@ -23,8 +23,8 @@ Install [`blood`](https://blood-lang.org) 0.0.19, `clang`, glibc's static librar
 ```sh
 git clone https://github.com/Lexiphea/bygones-cli.git && cd bygones-cli
 ./build
-ln -s "$PWD/target/caelestia" ~/.local/bin/caelestia
-sudo cp completions/caelestia.fish /usr/share/fish/vendor_completions.d/caelestia.fish
+ln -s "$PWD/target/bygones" ~/.local/bin/bygones
+sudo cp completions/bygones.fish /usr/share/fish/vendor_completions.d/bygones.fish
 ```
 
 The binary reads its colour schemes and templates from `src/data` in this checkout, so keep it where it was built.
@@ -75,11 +75,11 @@ sudo chmod 440 /etc/sudoers.d/caelestia-chromium
 All subcommands/options can be explored via the help flag.
 
 ```
-$ caelestia -h
-usage: caelestia [-h] [-v] COMMAND ...
+$ bygones -h
+usage: bygones [-h] [-v] COMMAND ...
 
 Powered by Blood
-Main control script for the Caelestia dotfiles
+Main control script for the Bygones desktop
 
 options:
   -h, --help     show this help message and exit
@@ -102,7 +102,7 @@ Pass several paths to `-p` to preview them in one process. This example previews
 all JPEGs with a `.jpg` extension in the wallpaper directory.
 
 ```sh
-caelestia wallpaper -p ~/Pictures/Wallpapers/*.jpg
+bygones wallpaper -p ~/Pictures/Wallpapers/*.jpg
 ```
 
 The CLI reads the current scheme once and prints one JSON object per path in order.
@@ -112,7 +112,7 @@ CLI prints the successful results before it and exits with an error. With no pat
 
 ### Shell messages
 
-On Wayland, `caelestia shell -s` and commands such as `caelestia shell wallpaper get` can
+On Wayland, `bygones shell -s` and commands such as `bygones shell wallpaper get` can
 talk directly to a running Quickshell 0.3 instance. The CLI checks the display, config,
 executable and function signature first. It uses `qs` when it cannot confirm a unique
 match or needs argument conversion. Starting, stopping and logging still use `qs`.
@@ -122,21 +122,21 @@ sent call, since repeating a toggle could undo it.
 
 ### Screen recording
 
-For monitor and region captures, `caelestia record` returns once it launches the
+For monitor and region captures, `bygones record` returns once it launches the
 recorder and saves the start notification ID. A background process watches for
 startup failures for one second and reports them by notification. The first frame
 may still be pending when the command returns. Window and workspace captures
 also wait for the portal picker to read and remove the target request. If the
 request remains, the CLI cleans it up after one second or when the recorder exits.
 
-When stopping a recording, `caelestia record` waits for the recorder to finish writing,
+When stopping a recording, `bygones record` waits for the recorder to finish writing,
 saves the file and waits for the desktop to accept the notification. You can start a
 new recording while the previous notification is still visible. Watch, Open and Delete
 run in the background, so later action failures cannot change the command's exit status.
 
 ### User templates
 
-Custom user templates can be defined in `~/.config/caelestia/templates/`.
+Custom user templates can be defined in `~/.config/bygones/templates/`.
 
 #### Template syntax
 
@@ -153,11 +153,11 @@ Custom user templates can be defined in `~/.config/caelestia/templates/`.
 - `{{ primary.hsl }}` outputs `hsl(268,41%,66%)`
 - `{{ primary.hue }}` outputs `268`
 
-Output files are written to `~/.local/state/caelestia/theme/`. You can symlink them to your desired locations.
+Output files are written to `~/.local/state/bygones/theme/`. You can symlink them to your desired locations.
 
 ## Configuring
 
-All configuration options are in `~/.config/caelestia/cli.json`.
+All configuration options are in `~/.config/bygones/cli.json`.
 
 <details><summary>Example configuration</summary>
 
@@ -201,7 +201,7 @@ All configuration options are in `~/.config/caelestia/cli.json`.
 ```sh
 blood check && blood test
 tests/test.sh                          # the binary itself, in a sandbox
-tests/toggle.sh                        # `caelestia toggle`, away from the real desktop
+tests/toggle.sh                        # `bygones toggle`, away from the real desktop
 OLD=target/before tests/compare.sh     # same output, files and commands as an earlier build? -c: empty caches
 tests/bench.sh                         # how long the usual commands take
 ```
@@ -210,4 +210,4 @@ tests/bench.sh                         # how long the usual commands take
 that is damaged, to the `image` package. TIFFs decode through ffmpeg. `hct`, `material` and `quantize` are ported
 from the material-colors crate ([license](material-colors.LICENSE)).
 
-`caelestia toggle` switches with a drop-in for `caelestia-shell.service`, `60-quickshell.conf`: there means Quickshell.
+`bygones toggle` switches with a drop-in for `caelestia-shell.service`, `60-quickshell.conf`: there means Quickshell.

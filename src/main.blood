@@ -1,4 +1,4 @@
-/// caelestia: `scheme`, `wallpaper` (with every app theme), `shell` and `record`.
+/// bygones: `scheme`, `wallpaper` (with every app theme), `shell` and `record`.
 namespace bygones
 
 const VERSION: str = "1.1.3"
@@ -135,8 +135,7 @@ fn plan(mut c: Ctx, args: Vec<str>) -> Next needs { Rec, std.tasks.Tasks } fails
     if cmd.starts_with("-") {
         // `-v` wins over anything after it, as argparse runs no command then
         let _ = parse_args(args.view_of()[..1], [flag('v', "version")], true)?
-        // Quickshell's About page looks for this name
-        c.print("caelestia-cli $VERSION")
+        c.print("bygones-cli $VERSION")
         return .Done
     }
     fail Stop.Usage { msg: "argument COMMAND: invalid choice: '$cmd' (choose from 'shell', 'toggle', 'scheme', 'wallpaper', 'record')" }
@@ -153,7 +152,7 @@ fn help(args: Vec<str>) -> str {
     else if cmd == "shell" { HELP_SHELL }
     else if cmd == "toggle" { HELP_TOGGLE }
     else if cmd == "record" { HELP_RECORD }
-    else { HELP_CAELESTIA }
+    else { HELP_BYGONES }
 }
 
 /// Stdout, held back until exit unless it is a terminal, so that hooks print before anything the CLI
@@ -234,14 +233,14 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Proc
             .None
         }
         Stop.Usage { msg } => {
-            std.sys.Stdio.eprintln("caelestia: error: $msg")
+            std.sys.Stdio.eprintln("bygones: error: $msg")
             return 2
         }
         s => .Some(provide { Posix } { run_effects(c, mut out) } ?? stop_text(s)),
     }
     out.flush()
     if failed is .Some(msg) {
-        std.sys.Stdio.eprintln("caelestia: $msg")
+        std.sys.Stdio.eprintln("bygones: $msg")
         return 1
     }
     0

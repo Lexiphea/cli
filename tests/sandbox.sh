@@ -7,12 +7,12 @@
 #   - logging shims first on PATH for every external command the theme code runs
 # Hyprland stays reachable for the read-only `status` and `monitors` requests; nothing ported writes to it.
 
-ROOT=${CAELESTIA_SANDBOX_ROOT:-/tmp/bygones-cli-sandbox}
+ROOT=${BYGONES_SANDBOX_ROOT:-/tmp/bygones-cli-sandbox}
 SB=$ROOT/sb # live sandbox; always the same path so symlink targets and file contents match between runs
 TPL=$ROOT/tpl
 BIN=$ROOT/bin
 LOG=$ROOT/cmds.log
-CLI=${CLI:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/target/caelestia}
+CLI=${CLI:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/target/bygones}
 REAL_HOME=$HOME
 WALLS=$HOME/Pictures/Wallpapers
 
@@ -64,12 +64,12 @@ reset_sandbox() {
 # Point the current wallpaper at $1 (path.txt, current link, thumbnail link), the way set_wallpaper leaves them.
 # $2 is the tree to write into (default: the live sandbox); link targets always use the live sandbox path.
 set_current_wall() {
-    local wall=$1 dir=${2:-$SB}/state/caelestia/wallpaper hash
+    local wall=$1 dir=${2:-$SB}/state/bygones/wallpaper hash
     hash=$(sha256sum < "$wall" | cut -d' ' -f1)
     mkdir -p "$dir"
     printf '%s' "$wall" > "$dir/path.txt"
     ln -sfn "$wall" "$dir/current"
-    ln -sfn "$ROOT/sb/cache/caelestia/wallpapers/$hash/thumbnail.jpg" "$dir/thumbnail.jpg"
+    ln -sfn "$ROOT/sb/cache/bygones/wallpapers/$hash/thumbnail.jpg" "$dir/thumbnail.jpg"
 }
 
 build_template() {
@@ -78,16 +78,16 @@ build_template() {
     mkdir -p "$ROOT"
     write_shims
     SB=$TPL # build in place
-    mkdir -p "$SB"/{config/caelestia/templates,data,state/caelestia,cache/caelestia,videos,tmp,pts,media}
+    mkdir -p "$SB"/{config/bygones/templates,data,state/bygones,cache/bygones,videos,tmp,pts,media}
     mkdir -p "$SB/home/.icons/Papirus" # makes papirus colour sync run, through the sudo shim
     touch "$SB/pts/0" "$SB/pts/1" "$SB/pts/ptmx"
 
-    cp "$REAL_HOME/.config/caelestia/cli.json" "$SB/config/caelestia/cli.json"
-    cp -a "$REAL_HOME/.cache/caelestia/wallpapers" "$REAL_HOME/.cache/caelestia/schemes" "$SB/cache/caelestia/"
-    cp "$REAL_HOME/.local/state/caelestia/scheme.json" "$SB/state/caelestia/scheme.json"
+    cp "$REAL_HOME/.config/bygones/cli.json" "$SB/config/bygones/cli.json"
+    cp -a "$REAL_HOME/.cache/bygones/wallpapers" "$REAL_HOME/.cache/bygones/schemes" "$SB/cache/bygones/"
+    cp "$REAL_HOME/.local/state/bygones/scheme.json" "$SB/state/bygones/scheme.json"
 
     # User template exercising the dynamic {{ colour.format }} and {{ mode }} syntax, plus edge cases
-    cat > "$SB/config/caelestia/templates/test.conf" << 'EOF'
+    cat > "$SB/config/bygones/templates/test.conf" << 'EOF'
 hex={{ primary.hex }} alpha={{primary.hexalpha}} rgb={{ secondary.rgb }} rgba={{ secondary.rgbalpha }}
 hsl={{ surface.hsl }} h={{ tertiary.hue }} s={{ tertiary.saturation }} l={{ tertiary.lightness }}
 r={{ error.red }} g={{ error.green }} b={{ error.blue }} mode={{ mode }} m2={{	mode  }}
@@ -120,7 +120,7 @@ EOF
 
     # Warm the caches, so the warm cases skip colour generation.
     # Only cache/ is kept; state and generated theme files are rebuilt below.
-    local keep_cfg=$SB/config/caelestia/cli.json
+    local keep_cfg=$SB/config/bygones/cli.json
     echo '{"theme": {"enableTerm": false, "enableHypr": false, "enableDiscord": false, "enableGtk": false, "enableQt": false, "enableChromium": false}}' > "$keep_cfg.warm"
     mv "$keep_cfg" "$keep_cfg.real"
     mv "$keep_cfg.warm" "$keep_cfg"
@@ -142,10 +142,10 @@ EOF
     mv "$keep_cfg.real" "$keep_cfg"
 
     # Back to a clean starting state: real scheme, current wallpaper, no generated theme files
-    cp "$REAL_HOME/.local/state/caelestia/scheme.json" "$SB/state/caelestia/scheme.json"
-    rm -rf "$SB/state/caelestia/sequences.txt" "$SB/config/hypr" "$SB/config/spicetify" "$SB/config/btop" \
+    cp "$REAL_HOME/.local/state/bygones/scheme.json" "$SB/state/bygones/scheme.json"
+    rm -rf "$SB/state/bygones/sequences.txt" "$SB/config/hypr" "$SB/config/spicetify" "$SB/config/btop" \
         "$SB/config/cava" "$SB/data/PandoraLauncher" "$SB/data/warp-terminal" "$SB/config/nvtop" \
-        "$SB/config/htop" "$SB/config/fuzzel" "$SB/state/caelestia/theme"
+        "$SB/config/htop" "$SB/config/fuzzel" "$SB/state/bygones/theme"
     rm -f "$SB/config/zed/themes/caelestia.json"
     ln -s ../old.json "$SB/config/zed/themes/caelestia.json"
     set_current_wall "$WALLS/wallhaven-rq6qp7.jpg" "$TPL"

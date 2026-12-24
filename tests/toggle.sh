@@ -1,10 +1,10 @@
 #!/bin/bash
-# Checks `caelestia toggle` in a temporary home, with stand-ins for systemctl, hyprctl and both shells.
+# Checks `bygones toggle` in a temporary home, with stand-ins for systemctl, hyprctl and both shells.
 # Nothing here can reach the real desktop: PATH holds only the stand-ins, and the environment is empty.
 #
 # Usage: tests/toggle.sh     $CLI overrides the binary.
 set -uo pipefail
-CLI=${CLI:-$(cd "$(dirname "$0")/.." && pwd)/target/caelestia}
+CLI=${CLI:-$(cd "$(dirname "$0")/.." && pwd)/target/bygones}
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 conf=$T/config
@@ -118,7 +118,7 @@ unshare -rm sh -c 'mount --bind /dev/null "$(readlink -f /usr/bin/qs)" && exec "
     env -i HOME="$T/home" XDG_CONFIG_HOME="$conf" PATH="$T/bin" "$CLI" toggle > "$T/out" 2> "$T/err"
 echo $? > "$T/exit"
 check "no /usr/bin/qs" 'said 1 "*Quickshell is not installed*" && calls "" && [[ $(files) == "$before" ]]'
-code=0 refused "toggle -h" "usage: caelestia toggle*" toggle -h
+code=0 refused "toggle -h" "usage: bygones toggle*" toggle -h
 code=2 refused "toggle x" "*error:*" toggle x
 code=2 refused "toggle --nope" "*error:*" toggle --nope
 

@@ -52,7 +52,7 @@ pub fn parse_scheme(text: [u8]) -> Option<Scheme> {
 
 pub const VARIANTS: [str; 9] = ["tonalspot", "vibrant", "expressive", "fidelity", "fruitsalad", "monochrome", "neutral", "rainbow", "content"]
 
-const NO_WALL: str = "No wallpaper set. Please set a wallpaper via `caelestia wallpaper` before setting a dynamic scheme."
+const NO_WALL: str = "No wallpaper set. Please set a wallpaper via `bygones wallpaper` before setting a dynamic scheme."
 
 /// Something a command does once its plan has finished.
 pub enum Effect {

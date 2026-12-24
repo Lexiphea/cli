@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds target/caelestia, the binary that ~/.local/bin/caelestia links to. If that fails, the old one stays.
+# Builds target/bygones, the binary that ~/.local/bin/bygones links to. If that fails, the old one stays.
 cd "$(dirname "$0")" || exit 1
 unset XDG_CACHE_HOME # package.lock does not verify with it set
-blood pkg fetch && BLOOD_CC=$PWD/static-cc blood build -o target/new && mv target/new target/caelestia
+blood pkg fetch && BLOOD_CC=$PWD/static-cc blood build -o target/new && mv target/new target/bygones

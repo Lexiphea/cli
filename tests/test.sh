@@ -1,11 +1,11 @@
 #!/bin/bash
-# End-to-end checks of the caelestia binary in the sandbox (see sandbox.sh): cold and warm caches,
+# End-to-end checks of the bygones binary in the sandbox (see sandbox.sh): cold and warm caches,
 # concurrent changes and command-line errors.
 #
 # Usage: tests/test.sh     REBUILD=1 rebuilds the sandbox template.
 set -uo pipefail
 source "$(dirname "$0")/sandbox.sh"
-state=$SB/state/caelestia
+state=$SB/state/bygones
 
 [[ -x $CLI ]] || { echo "build first: ./build" >&2; exit 1; }
 ensure_template
@@ -26,7 +26,7 @@ run() { sandbox_run "$CLI" "$@" > "$ROOT/stdout" 2> "$ROOT/stderr"; echo $? > "$
 exit_is() { [[ $(cat "$ROOT/exit") == "$1" ]]; }
 stdout_has() { grep -q -- "$1" "$ROOT/stdout"; }
 # Cache dir of a still image
-wall_cache() { echo "$SB/cache/caelestia/wallpapers/$(sha256sum < "$1" | cut -d' ' -f1)"; }
+wall_cache() { echo "$SB/cache/bygones/wallpapers/$(sha256sum < "$1" | cut -d' ' -f1)"; }
 # scheme.json and the Hyprland theme carry the same colours
 consistent() {
     python3 -I - "$state/scheme.json" "$SB/config/hypr/scheme/current.lua" << 'PY'
@@ -84,7 +84,7 @@ check "wallpaper -f still rejects multiple paths" exit_is 2
 
 reset_sandbox
 link=$SB/media/preview.png
-hashes=$SB/cache/caelestia/hashes
+hashes=$SB/cache/bygones/hashes
 rm -rf "$hashes"
 ln -s fresh.png "$link"
 run wallpaper -p "$link"
@@ -130,7 +130,7 @@ multi=$SB/walls/multi
 mkdir -p "$small" "$multi"
 ffmpeg -v error -f lavfi -i color=s=96x64 -frames:v 1 -c:v mpeg4 "$small/test.mp4" || exit 1
 ffmpeg -v error -i "$small/test.mp4" -map 0:v -map 0:v -c copy "$multi/test.mp4" || exit 1
-memo=$SB/cache/caelestia/hashes/$(printf '%s' "$small/test.mp4" | sha256sum | cut -d' ' -f1)
+memo=$SB/cache/bygones/hashes/$(printf '%s' "$small/test.mp4" | sha256sum | cut -d' ' -f1)
 run wallpaper -r "$small"
 check "undersized MP4 skipped before hashing or decoding" \
     eval 'exit_is 1 && grep -q "No valid wallpapers" "$ROOT/stderr" && ! grep -q "^ffmpeg " "$LOG" && [[ ! -e $memo ]]'
@@ -185,9 +185,9 @@ check "abbreviated option: usage error" eval 'exit_is 2 && grep -q "unrecognized
 run wallpaper -f
 check "missing value: usage error" eval 'exit_is 2 && grep -q "expected one argument" "$ROOT/stderr"'
 run wallpaper -h
-check "wallpaper -h prints help" eval 'exit_is 0 && stdout_has "usage: caelestia wallpaper"'
+check "wallpaper -h prints help" eval 'exit_is 0 && stdout_has "usage: bygones wallpaper"'
 run --version
-check "--version" eval 'exit_is 0 && stdout_has "^caelestia-cli 1"'
+check "--version" eval 'exit_is 0 && stdout_has "^bygones-cli 1"'
 
 # In a private PID namespace, as a regression would kill the CLI's whole process group
 stop_pid_zero() {
@@ -226,7 +226,7 @@ chmod +x gpu-screen-recorder notify-send
 # The child must not keep the command substitution open. Signal a failure
 # only after the CLI has returned and saved the start notification ID.
 output=$(PATH="$TMPDIR/start" "$1" record -r 320x240+0+0 2>&1)
-[[ -z $output && $(cat "$XDG_STATE_HOME/caelestia/record/notifid.txt") == 42 ]]
+[[ -z $output && $(cat "$XDG_STATE_HOME/bygones/record/notifid.txt") == 42 ]]
 echo go > release
 read -r message < failure
 [[ $message == *"exit code 23"* ]]
@@ -234,15 +234,15 @@ read -r message < failure
 cat > gpu-screen-recorder <<'SH'
 #!/bin/sh
 /usr/bin/sleep .05
-/usr/bin/cat "$XDG_STATE_HOME/caelestia/record/portal-target" > picked
+/usr/bin/cat "$XDG_STATE_HOME/bygones/record/portal-target" > picked
 SH
 PATH="$TMPDIR/start" "$1" record -W test-workspace
-[[ $(cat picked) == workspace:test-workspace && ! -e $XDG_STATE_HOME/caelestia/record/portal-target ]]
+[[ $(cat picked) == workspace:test-workspace && ! -e $XDG_STATE_HOME/bygones/record/portal-target ]]
 # The desktop picker removes the request after reading it. The CLI should
 # return at that point, while the supervisor can still report a failure.
 cat > gpu-screen-recorder <<'SH'
 #!/bin/sh
-request="$XDG_STATE_HOME/caelestia/record/portal-target"
+request="$XDG_STATE_HOME/bygones/record/portal-target"
 /usr/bin/sleep .05
 /usr/bin/cat "$request" > picked
 /usr/bin/rm "$request"
@@ -250,7 +250,7 @@ read -r _ < release
 exit 24
 SH
 output=$(PATH="$TMPDIR/start" /usr/bin/timeout .75 "$1" record -w 0x2a 2>&1)
-[[ -z $output && $(cat picked) == window:0x2a && ! -e $XDG_STATE_HOME/caelestia/record/portal-target ]]
+[[ -z $output && $(cat picked) == window:0x2a && ! -e $XDG_STATE_HOME/bygones/record/portal-target ]]
 echo go > release
 read -r message < failure
 [[ $message == *"exit code 24"* ]]
@@ -260,7 +260,7 @@ if PATH="$TMPDIR/start" "$1" record -r 320x240+0+0 2>err; then exit 1; fi
 grep -q 'cannot run gpu-screen-recorder' err
 if PATH="$TMPDIR/start" "$1" record -W test-workspace 2>err; then exit 1; fi
 grep -q 'cannot run gpu-screen-recorder' err
-[[ ! -e $XDG_STATE_HOME/caelestia/record/portal-target ]]
+[[ ! -e $XDG_STATE_HOME/bygones/record/portal-target ]]
 TEST
 }
 check "record reports launch errors and watches early failures after returning" record_start
@@ -270,8 +270,8 @@ record_stop() {
     reset_sandbox
     sandbox_run timeout -k 1 5 unshare --pid --fork --kill-child --mount-proc bash -eu -s -- "$CLI" <<'TEST'
 export PATH="$TMPDIR:$PATH"
-export CAELESTIA_RECORDINGS_DIR="$TMPDIR/saved videos"
-export RECORDING="$XDG_STATE_HOME/caelestia/record/recording.mp4"
+export BYGONES_RECORDINGS_DIR="$TMPDIR/saved videos"
+export RECORDING="$XDG_STATE_HOME/bygones/record/recording.mp4"
 mkdir -p "$(dirname "$RECORDING")"
 ln -s /usr/bin/false "$TMPDIR/gpu-screen-recorder"
 mkfifo "$TMPDIR/action" "$TMPDIR/opened" "$TMPDIR/ready"
@@ -292,7 +292,7 @@ bash -c 'exec -a gpu-screen-recorder bash -c "$1"' _ '
 ' &
 read -r _ < "$TMPDIR/ready"
 "$1" record
-files=("$CAELESTIA_RECORDINGS_DIR"/*.mp4)
+files=("$BYGONES_RECORDINGS_DIR"/*.mp4)
 [[ $(cat "${files[0]}") == complete ]]
 echo watch > "$TMPDIR/action"
 read -r opened < "$TMPDIR/opened"

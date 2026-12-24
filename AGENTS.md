@@ -7,7 +7,7 @@ Run `blood check` and `blood test` after edits (both auto-sync disk).
 - Code is in `src/`, schemes and app templates in `src/data/`, setup and test commands in `README.md`.
 - Output, exit codes, error text and cache files are used by the shells and by caches on disk, and a
   thumbnail's bytes name its scheme cache. Don't change them by accident.
-- `target/caelestia` is the live binary (`~/.local/bin/caelestia` links to it) and `./build` replaces it.
+- `target/bygones` is the live binary (`~/.local/bin/bygones` links to it) and `./build` replaces it.
   Build experiments with `BLOOD_CC=$PWD/static-cc blood build -o target/new`, and test one with
   `CLI=$PWD/target/new` before `tests/test.sh`, `tests/toggle.sh` or `tests/compare.sh`.
 - Leave `XDG_CACHE_HOME` unset when building, or `package.lock` fails to verify.

@@ -1,4 +1,4 @@
-/// `caelestia record`: start, pause or stop a gpu-screen-recorder recording.
+/// `bygones record`: start, pause or stop a gpu-screen-recorder recording.
 namespace bygones
 
 const RECORDER: str = "gpu-screen-recorder"
@@ -253,7 +253,7 @@ fn close_notification(id: str) needs { Sys } {
 }
 
 fn recordings_dir(p: Paths) -> str needs { std.sys.Env } {
-    if std.sys.Env.var("CAELESTIA_RECORDINGS_DIR") is .Some(d) { return d }
+    if std.sys.Env.var("BYGONES_RECORDINGS_DIR") is .Some(d) { return d }
     std.path.join(std.sys.Env.var("XDG_VIDEOS_DIR") ?? std.path.join(p.home, "Videos"), "Recordings")
 }
 
