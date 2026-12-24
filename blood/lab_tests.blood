@@ -12,3 +12,18 @@ test "three cube roots at once round like one" {
         assert linearized(i.to_u8()).to_bits() == want.to_bits()
     }
 }
+
+fn same_hct(a: Hct, b: Hct) -> bool { a.hue.to_bits() == b.hue.to_bits() && a.chroma.to_bits() == b.chroma.to_bits() && a.tone.to_bits() == b.tone.to_bits() && a.rgb == b.rgb }
+
+test "constant colours are what they would be at run time" {
+    for i in 0..30u64 {
+        assert same_hct(LIGHT_HCT[i], Hct.of(LIGHT[i].black_box()))
+        assert same_hct(DARK_HCT[i], Hct.of(DARK[i].black_box()))
+    }
+    for i in 0..5u64 { assert same_hct(KDE_HCT[i], Hct.of(KDE[i].black_box())) }
+    let zero = 0.0f64.black_box()
+    for hue in [0.0f64, 25.0, 123.4, 359.9] { assert Hct.from(hue, zero, 50.0).tone.to_bits() == GREY_KEY.to_bits() }
+    let m = Mixer { limits: [] }
+    let error = m.of(25.0 + zero, 84.0)
+    assert error.key_tone.to_bits() == ERROR_2021.key_tone.to_bits()
+}

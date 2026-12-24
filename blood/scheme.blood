@@ -239,8 +239,8 @@ pub fn Ctx.load_scheme(mut c: Ctx) needs { std.os.Libc } fails { Stop } {
     if c.loaded { return }
     let text = std.bytes.Bytes.new()
     let _ = try std.os.read_file("${c.p.c_state}/scheme.json", mut text)
-    if parse_scheme(text) is .Some(s) {
-        c.cur = s.clone()
+    if move parse_scheme(text) is .Some(s) {
+        c.cur = s
     } else {
         c.cur = Scheme {
             colours: read_colours(c.colours_path("catppuccin", "mocha", "dark"))?,
@@ -400,11 +400,9 @@ fn Fields.count(f: Fields) -> u64 {
 pub fn scheme_get(mut c: Ctx, f: Fields) needs { std.os.Libc } fails { Stop } {
     c.load_scheme()?
     if f.count() > 0 {
-        let s = c.cur.clone()
-        if f.on[0] { c.print(s.name) }
-        if f.on[1] { c.print(s.flavour) }
-        if f.on[2] { c.print(s.mode) }
-        if f.on[3] { c.print(s.variant) }
+        for i in 0..4u64 {
+            if f.on[i] { c.print((if i == 0 { c.cur.name } else if i == 1 { c.cur.flavour } else if i == 2 { c.cur.mode } else { c.cur.variant }).clone()) }
+        }
         return
     }
     let s = c.cur
@@ -416,7 +414,15 @@ pub fn scheme_get(mut c: Ctx, f: Fields) needs { std.os.Libc } fails { Stop } {
         out.push_str("\n        ")
         out.push_str(names[i])
         out.push_str(": \x1b[38;2")
-        for at in [0u64, 2, 4] {
+        let quick = hex6(values[i])
+        for k in 0..3u64 {
+            if quick is .Some(rgb) {
+                out.push_byte(';')
+                out.push_u64(rgb[k].to_u64())
+                continue
+            }
+            // Anything else that Python's `int` takes
+            let at = k * 2
             let .Some(v) = py_int16(char_slice(values[i], at, at + 2)) else {
                 fail Stop.Fail { msg: "invalid colour ${names[i]}: \"${values[i]}\"" }
             }

@@ -18,9 +18,15 @@ fn is_video(path: str) -> bool { has_ext(path, VIDEOS) }
 
 fn has_wall_ext(path: str) -> bool { has_ext(path, IMAGES) || is_video(path) }
 
-fn check_wall(path: str) needs { std.os.Libc } fails { Stop } {
-    if !has_wall_ext(path) || !is_file(path) { fail Stop.Fail { msg: "\"$path\" is not a valid image or video" } }
+/// The file's `stat`, if it is a wallpaper.
+fn check_wall(path: str) -> std.sys.CStat needs { std.os.Libc } fails { Stop } {
+    let st: Option<std.sys.CStat> = if has_wall_ext(path) { try std.os.stat_bytes(path) } else { .None }
+    let .Some(found) = st else { fail not_a_wall(path) }
+    if std.sys.stat_mode(found) & 0xf000 != 0x8000 { fail not_a_wall(path) }
+    found
 }
+
+fn not_a_wall(path: str) -> Stop { Stop.Fail { msg: "\"$path\" is not a valid image or video" } }
 
 pub fn current_wall(c: Ctx) -> str needs { Sys } fails { Stop } {
     let .Ok(b) = try read_bytes("${c.p.c_state}/wallpaper/path.txt") else { return "" }
@@ -31,24 +37,32 @@ pub fn current_wall(c: Ctx) -> str needs { Sys } fails { Stop } {
 /// hash when they were just made, so that nothing reads them back.
 pub struct Cached { pub thumb: Thumbnail, pub mode: str, pub variant: str }
 
-/// `alone` when no other thread is running, so that this may fork.
-fn cached_wall(c_cache: str, wall: str, alone: bool) -> Cached needs { Work } fails { Stop } {
+/// `turns` when other threads are running, for the decoders that need much memory. Without it, this may fork.
+fn cached_wall(c_cache: str, wall: str, st: std.sys.CStat, turns: Option<view std.sync.Semaphore>) -> Cached needs { Work } fails { Stop } {
     try {
-        let memo = memo_find("$c_cache/hashes", wall)?
-        let early: Option<Frame> = .None
-        let hash = match memo.hash {
-            .Some(h) => h.clone(),
-            .None => {
-                let (h, frame) = hash_and_decode(c_cache, wall, memo, if is_video(wall) { probe_mp4(wall) } else { .None }, alone)?
-                early = move frame
-                h
-            }
-        }
-        fill_cache("$c_cache/wallpapers/$hash", wall, move early)?
+        let memo = memo_find("$c_cache/hashes", wall, st)
+        if memo.hash is .Some(h) && exists("$c_cache/wallpapers/$h/thumbnail.jpg") { return with_smart("$c_cache/wallpapers/$h", [])? }
+        if turns is .Some(t) {
+            if decodes_light(wall) { new_wall(c_cache, wall, memo, false)? } else { t.with_permit(1) { new_wall(c_cache, wall, memo, false)? } }
+        } else { new_wall(c_cache, wall, memo, true)? }
     } catch {
         std.os.Errno { code } => fail Stop.Fail { msg: "cannot cache $wall: ${errno_text(code)}" },
         e => fail Stop.Fail { msg: "cannot cache $wall: ${stop_text(e)}" },
     }
+}
+
+/// `alone` when no other thread is running.
+fn new_wall(c_cache: str, wall: str, memo: Memo, alone: bool) -> Cached needs { Work } fails { std.os.Errno, Stop } {
+    let early: Option<Frame> = .None
+    let hash = match memo.hash {
+        .Some(h) => h.clone(),
+        .None => {
+            let (h, frame) = hash_and_decode(c_cache, wall, memo, if is_video(wall) { probe_mp4(wall) } else { .None }, alone)?
+            early = move frame
+            h
+        }
+    }
+    fill_cache("$c_cache/wallpapers/$hash", wall, move early)?
 }
 
 /// Let the heap grow in large steps, which the kernel backs with huge pages. Decoding an image
@@ -75,8 +89,8 @@ fn hash_and_decode(c_cache: str, wall: str, memo: Memo, video: Option<Track>, al
         return (hash?, .Some(frame))
     }
     if alone { grow_heap_fast() }
-    if !alone || std.os.cpu_count() == 1 || std.sys.stat_size(std.os.stat_bytes(wall)?) < WORTH_FORKING { return (hash_and_save(wall, memo)?, .None) }
-    let .Some((pid, fd)) = start_helper(wall) else { return (hash_and_save(wall, memo)?, .None) }
+    if !alone || std.os.cpu_count() == 1 || std.sys.stat_size(std.os.stat_bytes(wall)?) < WORTH_FORKING { return hash_then_decode(c_cache, wall, memo)? }
+    let .Some((pid, fd)) = start_helper(wall) else { return hash_then_decode(c_cache, wall, memo)? }
     let hash = try hash_and_save(wall, memo)
     let small: Option<Rgb8> = .None
     if uncached(c_cache, hash) { small = helper_pixels(fd) } else { let _ = std.sys.ProcSys.kill(pid, 9) }
@@ -85,6 +99,21 @@ fn hash_and_decode(c_cache: str, wall: str, memo: Memo, video: Option<Track>, al
     while (try std.sys.ProcSys.wait(pid, mut status, 0)) is .Err(e) && e.code == std.os.EINTR {}
     // Without an answer, decoding it again here says what is wrong
     (hash?, match move small { .Some(s) => .Some(Frame { w: 0, h: 0, small: s }), .None => .None })
+}
+
+/// The same in this process, reading the file only once if it can be mapped.
+fn hash_then_decode(c_cache: str, wall: str, memo: Memo) -> (str, Option<Frame>) needs { Work } fails { std.os.Errno } {
+    let fd = std.os.open(wall, O_CLOEXEC, 0)?
+    defer std.os.close_quiet(move fd)
+    let mapped = map_file(fd, false)?
+    let .Some(map) = move mapped else { return (hash_and_save(wall, memo)?, .None) }
+    let hash = hash_bytes(map.view_of())
+    memo_save(memo, hash)
+    let small: Option<Rgb8> = .None
+    // If this fails, decoding it again says what is wrong
+    if uncached(c_cache, .Ok(hash.clone())) && (try decode_small(map.view_of(), 0)) is .Ok(.Some(s)) { small = .Some(s.clone()) }
+    let _ = try std.ReadMap.close(move map)
+    (hash, match move small { .Some(s) => .Some(Frame { w: 0, h: 0, small: s }), .None => .None })
 }
 
 /// Hash a file and remember that, whether or not it then decodes.
@@ -138,24 +167,25 @@ fn helper_pixels(fd: i32) -> Option<Rgb8> needs { std.os.Libc } {
 }
 
 fn fill_cache(cache: str, wall: str, move early: Option<Frame>) -> Cached needs { Work } fails { std.os.Errno, Stop } {
-    let thumb = Thumbnail { path: "$cache/thumbnail.jpg" }
-    let fresh = !exists(thumb.path)
-    let jpg: Vec<u8> = []
-    if fresh {
-        let small = if is_video(wall) {
-            let frame = match move early { .Some(f) => f, .None => first_frame(wall, shortcuts(probe_mp4(wall), false))? }
-            atomic_write("$cache/size.txt", "${frame.w} ${frame.h}")?
-            frame.small
-        } else {
-            match move early { .Some(f) => f.small, .None => thumbnail_of(wall)? }
-        }
-        jpg = encode_jpeg(small)
-        atomic_write(thumb.path, jpg)?
-        thumb.hash = .Some(hash_bytes(jpg))
+    if exists("$cache/thumbnail.jpg") { return with_smart(cache, [])? }
+    let small = if is_video(wall) {
+        let frame = match move early { .Some(f) => f, .None => first_frame(wall, shortcuts(probe_mp4(wall), false))? }
+        atomic_write("$cache/size.txt", "${frame.w} ${frame.h}")?
+        frame.small
+    } else {
+        match move early { .Some(f) => f.small, .None => thumbnail_of(wall)? }
     }
+    let jpg = encode_jpeg(small)
+    atomic_write("$cache/thumbnail.jpg", jpg)?
+    with_smart(cache, jpg)?
+}
+
+/// Add the mode and variant to a cached thumbnail. `jpg` is its contents if they were just written.
+fn with_smart(cache: str, jpg: [u8]) -> Cached needs { std.os.Libc, std.sys.Process } fails { std.os.Errno, Stop } {
+    let thumb = Thumbnail { path: "$cache/thumbnail.jpg" }
+    if jpg.len() > 0 { thumb.hash = .Some(hash_bytes(jpg)) }
     if read_smart(cache) is .Some(s) { return Cached { thumb, mode: s.0.clone(), variant: s.1.clone() } }
-    if !fresh { jpg = read_bytes(thumb.path)?.into_vec() }
-    let rgb = decode_jpeg(jpg)?
+    let rgb = if jpg.len() > 0 { decode_jpeg(jpg)? } else { read_jpeg(thumb.path)? }
     let (mode, variant) = smart(rgb)
     atomic_write("$cache/smart.json", "{\"variant\": \"$variant\", \"mode\": \"$mode\"}")?
     thumb.rgb = .Some(rgb)
@@ -190,20 +220,25 @@ fn thumbnail_of(wall: str) -> Rgb8 needs { Work } fails { std.os.Errno, Stop } {
     match decode_file(wall, false)? { .Some(s) => s, .None => first_frame(wall, 0)?.small }
 }
 
-/// Decode a file without reading it all into memory. A mapped file that shrinks in the meantime kills the
-/// process with a SIGBUS, which only a `helper` can afford. So others first take a lease on the file, which
-/// makes anyone who opens it for writing wait. Where that isn't possible, they do read it all.
+/// Decode a file without reading it all into memory if possible.
 fn decode_file(wall: str, helper: bool) -> Option<Rgb8> needs { Work } fails { std.os.Errno, Stop } {
     let fd = std.os.open(wall, O_CLOEXEC, 0)?
     defer std.os.close_quiet(move fd)
-    // The kernel's note that someone waits would end the process too, unless it is a signal like SIGURG
-    let safe = helper || ((try Posix.fcntl(fd.borrow().raw_fd(), 10, 23)) is .Ok(_) && (try Posix.fcntl(fd.borrow().raw_fd(), 1024, 0)) is .Ok(_)) // F_SETSIG, F_SETLEASE to F_RDLCK
-    let size = std.sys.stat_size(fd.fstat()?).to_u64()
-    let mapped: Option<std.ReadMap> = if safe && size > 0 { try fd.borrow().mmap_ro_fd(size) } else { .None }
+    let mapped = map_file(fd, helper)?
     let .Some(map) = move mapped else { return decode_small(read_bytes(wall)?, 0)? }
     let small = try decode_small(map.view_of(), if helper { std.num.min(std.os.cpu_count() - 1, 7) } else { 0 })
     let _ = try std.ReadMap.close(move map)
     small?
+}
+
+/// Map a file, if that is safe while `fd` stays open. A mapped file that shrinks in the meantime kills the
+/// process with a SIGBUS, which only a `helper` can afford. So others first take a lease on the file, which
+/// makes anyone who opens it for writing wait. Where that isn't possible, they get `.None`.
+fn map_file(fd: std.os.Fd, helper: bool) -> Option<std.ReadMap> needs { Work } fails { std.os.Errno } {
+    // The kernel's note that someone waits would end the process too, unless it is a signal like SIGURG
+    let safe = helper || ((try Posix.fcntl(fd.borrow().raw_fd(), 10, 23)) is .Ok(_) && (try Posix.fcntl(fd.borrow().raw_fd(), 1024, 0)) is .Ok(_)) // F_SETSIG, F_SETLEASE to F_RDLCK
+    let size = std.sys.stat_size(fd.fstat()?).to_u64()
+    if safe && size > 0 { try fd.borrow().mmap_ro_fd(size) } else { .None }
 }
 
 /// An image's thumbnail, `.None` for a TIFF, which the image package can't decode.
@@ -417,10 +452,8 @@ fn read_at(fd: std.os.Fd, at: u64, n: u64) -> Option<Vec<u8>> needs { std.os.Lib
     let buf: Vec<u8> = Vec.filled(n, 0)
     let got: u64 = 0
     while got < n {
-        let part: Vec<u8> = Vec.filled(n - got, 0)
-        let k = (try fd.pread(mut part, at + got)).ok()?
+        let k = (try fd.pread(mut buf[got..], at + got)).ok()?
         if k == 0 { return .None }
-        for i in 0..k { buf[got + i] = part[i] }
         got += k
     }
     .Some(buf)
@@ -483,9 +516,8 @@ fn probe_mp4(wall: str) -> Option<Track> needs { std.os.Libc } {
 // ---- Commands ----
 
 /// The scheme a wallpaper would give, as JSON. Reads the current scheme without changing anything.
-fn preview(c_cache: str, cur: Scheme, wall: str, no_smart: bool, alone: bool) -> str needs { Work } fails { Stop } {
-    check_wall(wall)?
-    let cached = cached_wall(c_cache, wall, alone)?
+fn preview(c_cache: str, cur: Scheme, wall: str, no_smart: bool, turns: Option<view std.sync.Semaphore>) -> str needs { Work } fails { Stop } {
+    let cached = cached_wall(c_cache, wall, check_wall(wall)?, turns)?
     let mode = if no_smart { cur.mode.clone() } else { cached.mode.clone() }
     let variant = if no_smart { cur.variant.clone() } else { cached.variant.clone() }
     let colours = colours_for(c_cache, cached.thumb, variant, cur.flavour, mode)?
@@ -494,8 +526,6 @@ fn preview(c_cache: str, cur: Scheme, wall: str, no_smart: bool, alone: bool) ->
 
 /// Whether `png_thumb` or `jpeg_thumb` probably takes a file. Deep and interlaced PNGs need the image package.
 fn decodes_light(wall: str) -> bool needs { std.os.Libc } {
-    // Opening a pipe would wait for a writer
-    if !is_file(wall) { return true }
     let .Ok(fd) = try std.os.open(wall, O_CLOEXEC, 0) else { return true }
     let b: [u8; 29] = [0; 29]
     let _ = try std.os.read(fd, mut b)
@@ -509,10 +539,7 @@ fn preview_lane(c_cache: str, cur: Scheme, walls: Vec<str>, no_smart: bool, next
     while true {
         let i = next.fetch_add(1, .Relaxed)
         if i >= walls.len() { break }
-        let light = decodes_light(walls[i])
-        if !light { turns.acquire(1) }
-        let r = try preview(c_cache, cur, walls[i], no_smart, false)
-        if !light { turns.release(1) }
+        let r = try preview(c_cache, cur, walls[i], no_smart, .Some(turns))
         // Let the others finish what they started
         if r is .Err(_) { next.store(walls.len(), .Relaxed) }
         out.push((i, move r))
@@ -526,7 +553,7 @@ pub fn print_colours(mut c: Ctx, first: str, more: Vec<str>, no_smart: bool) nee
     let walls: Vec<str> = [first.clone()]
     walls.append_cloned(more)
     if more.is_empty() {
-        c.print(preview(c.p.c_cache, c.cur, first, no_smart, true)?)
+        c.print(preview(c.p.c_cache, c.cur, first, no_smart, .None)?)
         return
     }
     let next = std.sync.Atomic.new(0u64)
@@ -538,7 +565,7 @@ pub fn print_colours(mut c: Ctx, first: str, more: Vec<str>, no_smart: bool) nee
     let workers: Vec<u64> = Vec.filled(std.num.min(walls.len(), most), 0)
     let lanes = std.tasks.par_map_dynamic(workers, 1, { _ => preview_lane(c.p.c_cache, c.cur, walls, no_smart, next, turns) })
     let done: Vec<(u64, Result<str, Stop>)> = []
-    for lane in lanes { done.append_cloned(lane) }
+    for lane in move lanes { done.append_move(move lane) }
     done.sort_by_key({ d => d.0 })
     for d in done {
         match d.1 {
@@ -551,8 +578,8 @@ pub fn print_colours(mut c: Ctx, first: str, more: Vec<str>, no_smart: bool) nee
 /// Make `file` the wallpaper, up to applying its colours. Returns its resolved path.
 pub fn set_wall(mut c: Ctx, file: str, no_smart: bool, move cached: Option<Cached>) -> str needs { Sys } fails { Stop } {
     let .Some(wall) = canonical(file) else { fail Stop.Fail { msg: "\"$file\" is not a valid image or video" } }
-    check_wall(wall)?
-    let found = match move cached { .Some(x) => x, .None => cached_wall(c.p.c_cache, wall, true)? }
+    let st = check_wall(wall)?
+    let found = match move cached { .Some(x) => x, .None => cached_wall(c.p.c_cache, wall, st, .None)? }
     let dir = "${c.p.c_state}/wallpaper"
     c.effects.push(.Text { path: "$dir/path.txt", text: wall.clone() })
     c.effects.push(.Link { link: "$dir/current", target: wall.clone() })
@@ -603,7 +630,7 @@ fn fits(c_cache: str, wall: str, least: (f64, f64)) -> Option<Option<Cached>> ne
         return if w.to_f64() >= least.0 && h.to_f64() >= least.1 { .Some(.None) } else { .None }
     }
     let video = probe_mp4(wall)
-    let memo = (try memo_find("$c_cache/hashes", wall)).ok()?
+    let memo = memo_find("$c_cache/hashes", wall, (try std.os.stat_bytes(wall)).ok()?)
     let early: Option<Frame> = .None
     let hash = match memo.hash {
         .Some(h) => h.clone(),
@@ -641,15 +668,18 @@ fn saved_size(path: str) -> Option<(u64, u64)> needs { std.os.Libc } {
 }
 
 fn image_size(wall: str) -> Option<(u64, u64)> needs { Work } {
-    // The header is nearly always near the start
     let fd = (try std.os.open(wall, O_CLOEXEC, 0)).ok()?
-    let head: Vec<u8> = Vec.filled(65536, 0)
-    let n = (try std.os.read(fd, mut head)).ok() ?? 0
-    std.os.close_quiet(move fd)
-    if is_tiff(head) {
+    defer std.os.close_quiet(move fd)
+    // The header is mostly at the very start, and nearly always near it
+    let start: [u8; 4096] = [0; 4096]
+    let n = (try std.os.read(fd, mut start)).ok() ?? 0
+    if is_tiff(start) {
         let frame = (try first_frame(wall, 0)).ok()?
         return .Some((frame.w, frame.h))
     }
+    if image.probe(start[..n], WALL_CAPS) is .Some(h) { return .Some((h.w.to_u64(), h.h.to_u64())) }
+    let head: Vec<u8> = Vec.filled(65536, 0)
+    n = (try fd.pread(mut head, 0)).ok() ?? 0
     if image.probe(head[..n], WALL_CAPS) is .Some(h) { return .Some((h.w.to_u64(), h.h.to_u64())) }
     let h = image.probe((try read_bytes(wall)).ok()?, WALL_CAPS)?
     .Some((h.w.to_u64(), h.h.to_u64()))

@@ -117,3 +117,29 @@ test "commands for the Rust shell" {
     assert for_rust(["-k"]) == "/rs quit"
     assert for_rust([]) == "/rs"
 }
+
+/// `clean_path` part by part, as pathlib does it.
+fn clean_plainly(p: str) -> str {
+    let kept: Vec<str> = []
+    let parts = p.split("/")
+    for i in 0..parts.len() { if parts[i] != "" && (parts[i] != "." || i == 0) { kept.push(parts[i].clone()) } }
+    let joined = std.text.join(kept, "/")
+    if p.starts_with("/") { "/$joined" } else { joined }
+}
+
+test "paths come out clean, whether or not they already were" {
+    // All strings of up to seven of these
+    let count: u64 = 1
+    for len in 0..8u64 {
+        for n in 0..count {
+            let p = ""
+            let rest = n
+            for _ in 0..len {
+                p.push_byte(b"/.a"[rest % 3])
+                rest /= 3
+            }
+            assert clean_path(p) == clean_plainly(p)
+        }
+        count *= 3
+    }
+}

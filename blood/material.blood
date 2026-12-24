@@ -7,25 +7,52 @@ namespace caelestia
 @derive(Copy)
 struct Palette { hue: f64, chroma: f64, key_tone: f64 }
 
+/// The most chroma each whole tone of a hue holds, negative until needed.
+struct Limits { hue: f64, most: [f64; 101] }
+
+fn Limits.at(mut l: Limits, tone: i64) -> f64 {
+    let i = tone.to_u64()
+    if l.most[i] < 0.0 { l.most[i] = Hct.from(l.hue, 200.0, tone.to_f64()).chroma }
+    l.most[i]
+}
+
+/// The key tone of every grey palette
+const GREY_KEY: f64 = Hct.from(0.0, 0.0, 50.0).tone
+
 /// The tone nearest 50 that can hold the chroma, or the one that comes closest.
-fn key_tone(hue: f64, chroma: f64) -> f64 {
+fn key_tone(mut l: Limits, chroma: f64) -> f64 {
+    if chroma < 0.0001 { return GREY_KEY }
     let lower: i64 = 0
     let upper: i64 = 100
     while lower < upper {
         let mid = (lower + upper) / 2
-        let here = Hct.from(hue, 200.0, mid.to_f64()).chroma
+        let here = l.at(mid)
         if here >= chroma - 0.01 {
             if (lower - 50).abs() < (upper - 50).abs() { upper = mid } else if lower == mid { break } else { lower = mid }
-        } else if here < Hct.from(hue, 200.0, (mid + 1).to_f64()).chroma {
+        } else if here < l.at(mid + 1) {
             lower = mid + 1
         } else {
             upper = mid
         }
     }
-    Hct.from(hue, chroma, lower.to_f64()).tone
+    Hct.from(l.hue, chroma, lower.to_f64()).tone
 }
 
-fn Palette.of(hue: f64, chroma: f64) -> Palette { Palette { hue, chroma, key_tone: key_tone(hue, chroma) } }
+/// Makes palettes. Those with the same hue share their limits.
+struct Mixer { limits: Vec<Limits> }
+
+fn Mixer.of(mut m: Mixer, hue: f64, chroma: f64) -> Palette {
+    let i = m.limits.find_index({ l => l.hue == hue }) ?? m.limits.len()
+    if i == m.limits.len() { m.limits.push(Limits { hue, most: [-1.0; 101] }) }
+    Palette { hue, chroma, key_tone: key_tone(mut m.limits[i], chroma) }
+}
+
+fn error_2021() -> Palette {
+    let m = Mixer { limits: [] }
+    m.of(25.0, 84.0)
+}
+
+const ERROR_2021: Palette = error_2021()
 
 fn Palette.at(p: Palette, tone: f64) -> Hct { Hct.from(p.hue, p.chroma, tone) }
 
@@ -85,8 +112,11 @@ struct Material {
     /// Follow the 2025 spec
     new: bool
     pal: [Palette; 6]
-    /// Each palette's most and least chromatic tones, negative until needed
-    peaks: [f64; 12]
+    /// Each palette's most and least chromatic tones, and the vibrant variant's text on surfaces, negative
+    /// until needed
+    peaks: [f64; 13]
+    /// The colours so far, with the hue, chroma and tone that were asked for
+    made: Vec<((f64, f64, f64), Hct)>
 }
 
 fn piecewise(hue: f64, breaks: [f64], values: [f64]) -> f64 {
@@ -101,30 +131,31 @@ fn rotated(hue: f64, breaks: [f64], turns: [f64]) -> f64 { wrap(hue + piecewise(
 
 fn Material.new(source: Hct, v: Variant, dark: bool) -> Material {
     let new = v == .Expressive || v == .Vibrant || v == .TonalSpot || v == .Neutral
-    Material { source, v, dark, new, pal: if new { palettes_2025(source.hue, v, dark) } else { palettes_2021(source, v) }, peaks: [-1.0; 12] }
+    Material { source, v, dark, new, pal: if new { palettes_2025(source.hue, v, dark) } else { palettes_2021(source, v) }, peaks: [-1.0; 13], made: Vec.with_capacity(MATERIAL.len()) }
 }
 
 fn palettes_2025(h: f64, v: Variant, dark: bool) -> [Palette; 6] {
+    let m = Mixer { limits: [] }
     let error = piecewise(h, [0.0, 3.0, 13.0, 23.0, 33.0, 43.0, 153.0, 273.0, 360.0], [12.0, 22.0, 32.0, 12.0, 22.0, 32.0, 22.0, 12.0])
     if v == .Neutral {
         let blue = is_blue(h)
         return [
-            Palette.of(h, if blue { 12.0 } else { 8.0 }),
-            Palette.of(h, if blue { 6.0 } else { 4.0 }),
-            Palette.of(rotated(h, [0.0, 38.0, 105.0, 161.0, 204.0, 278.0, 333.0, 360.0], [-32.0, 26.0, 10.0, -39.0, 24.0, -15.0, -32.0]), 20.0),
-            Palette.of(h, 1.4),
-            Palette.of(h, 1.4 * 2.2),
-            Palette.of(error, 50.0),
+            m.of(h, if blue { 12.0 } else { 8.0 }),
+            m.of(h, if blue { 6.0 } else { 4.0 }),
+            m.of(rotated(h, [0.0, 38.0, 105.0, 161.0, 204.0, 278.0, 333.0, 360.0], [-32.0, 26.0, 10.0, -39.0, 24.0, -15.0, -32.0]), 20.0),
+            m.of(h, 1.4),
+            m.of(h, 1.4 * 2.2),
+            m.of(error, 50.0),
         ]
     }
     if v == .TonalSpot {
         return [
-            Palette.of(h, if dark { 26.0 } else { 32.0 }),
-            Palette.of(h, 16.0),
-            Palette.of(rotated(h, [0.0, 20.0, 71.0, 161.0, 333.0, 360.0], [-40.0, 48.0, -32.0, 40.0, -32.0]), 28.0),
-            Palette.of(h, 5.0),
-            Palette.of(h, 5.0 * 1.7),
-            Palette.of(error, 60.0),
+            m.of(h, if dark { 26.0 } else { 32.0 }),
+            m.of(h, 16.0),
+            m.of(rotated(h, [0.0, 20.0, 71.0, 161.0, 333.0, 360.0], [-40.0, 48.0, -32.0, 40.0, -32.0]), 28.0),
+            m.of(h, 5.0),
+            m.of(h, 5.0 * 1.7),
+            m.of(error, 60.0),
         ]
     }
     if v == .Expressive {
@@ -132,48 +163,49 @@ fn palettes_2025(h: f64, v: Variant, dark: bool) -> [Palette; 6] {
         let n = rotated(h, [0.0, 71.0, 124.0, 253.0, 278.0, 300.0, 360.0], [10.0, 0.0, 10.0, 0.0, 10.0, 0.0])
         let nc = if !dark { 18.0 } else if is_yellow(n) { 6.0 } else { 14.0 }
         return [
-            Palette.of(h, if dark { 36.0 } else { 48.0 }),
-            Palette.of(rotated(h, breaks, [-160.0, 155.0, -100.0, 96.0, -96.0, -156.0, -165.0, -160.0]), if dark { 16.0 } else { 24.0 }),
-            Palette.of(rotated(h, breaks, [-165.0, 160.0, -105.0, 101.0, -101.0, -160.0, -170.0, -165.0]), 48.0),
-            Palette.of(n, nc),
-            Palette.of(n, nc * (if is_yellow(n) { 1.6 } else { 2.3 })),
-            Palette.of(error, 64.0),
+            m.of(h, if dark { 36.0 } else { 48.0 }),
+            m.of(rotated(h, breaks, [-160.0, 155.0, -100.0, 96.0, -96.0, -156.0, -165.0, -160.0]), if dark { 16.0 } else { 24.0 }),
+            m.of(rotated(h, breaks, [-165.0, 160.0, -105.0, 101.0, -101.0, -160.0, -170.0, -165.0]), 48.0),
+            m.of(n, nc),
+            m.of(n, nc * (if is_yellow(n) { 1.6 } else { 2.3 })),
+            m.of(error, 64.0),
         ]
     }
     let n = rotated(h, [0.0, 38.0, 105.0, 140.0, 333.0, 360.0], [-14.0, 10.0, -14.0, 10.0, -14.0])
     [
-        Palette.of(h, 74.0),
-        Palette.of(n, 56.0),
-        Palette.of(rotated(h, [0.0, 38.0, 71.0, 105.0, 140.0, 161.0, 253.0, 333.0, 360.0], [-72.0, 35.0, 24.0, -24.0, 62.0, 50.0, 62.0, -72.0]), 56.0),
-        Palette.of(n, 28.0),
-        Palette.of(n, 28.0 * 1.29),
-        Palette.of(error, 80.0),
+        m.of(h, 74.0),
+        m.of(n, 56.0),
+        m.of(rotated(h, [0.0, 38.0, 71.0, 105.0, 140.0, 161.0, 253.0, 333.0, 360.0], [-72.0, 35.0, 24.0, -24.0, 62.0, 50.0, 62.0, -72.0]), 56.0),
+        m.of(n, 28.0),
+        m.of(n, 28.0 * 1.29),
+        m.of(error, 80.0),
     ]
 }
 
 fn palettes_2021(source: Hct, v: Variant) -> [Palette; 6] {
+    let m = Mixer { limits: [] }
     let h = source.hue
     let c = source.chroma
-    let error = Palette.of(25.0, 84.0)
+    let error = ERROR_2021
     if v == .FruitSalad {
         let p = wrap(h - 50.0)
-        return [Palette.of(p, 48.0), Palette.of(p, 36.0), Palette.of(h, 36.0), Palette.of(h, 10.0), Palette.of(h, 16.0), error]
+        return [m.of(p, 48.0), m.of(p, 36.0), m.of(h, 36.0), m.of(h, 10.0), m.of(h, 16.0), error]
     }
     if v == .Monochrome {
-        let grey = Palette.of(h, 0.0)
+        let grey = m.of(h, 0.0)
         return [grey, grey, grey, grey, grey, error]
     }
     if v == .Rainbow {
-        let grey = Palette.of(h, 0.0)
-        return [Palette.of(h, 48.0), Palette.of(h, 16.0), Palette.of(wrap(h + 60.0), 24.0), grey, grey, error]
+        let grey = m.of(h, 0.0)
+        return [m.of(h, 48.0), m.of(h, 16.0), m.of(wrap(h + 60.0), 24.0), grey, grey, error]
     }
     let t = fix_if_disliked(if v == .Content { analogous(source) } else { complement(source) })
     [
-        Palette.of(h, c),
-        Palette.of(h, (c - 32.0).max(c * 0.5)),
+        m.of(h, c),
+        m.of(h, (c - 32.0).max(c * 0.5)),
         Palette { hue: t.hue, chroma: t.chroma, key_tone: t.tone },
-        Palette.of(h, c / 8.0),
-        Palette.of(h, c / 8.0 + 4.0),
+        m.of(h, c / 8.0),
+        m.of(h, c / 8.0 + 4.0),
         error,
     ]
 }
@@ -533,7 +565,8 @@ fn Material.raw_2025(mut m: Material, r: Role, pal: u64, dark: bool) -> f64 {
         .OnBackground => m.tone_2025(.OnSurface, pal),
         .OnSurface => if v == .Vibrant {
             let n = m.pal[NEUTRAL]
-            best_tone_for_chroma(n.hue, n.chroma * 1.1, 100.0, true).clamp(0.0, 100.0)
+            if m.peaks[12] < 0.0 { m.peaks[12] = best_tone_for_chroma(n.hue, n.chroma * 1.1, 100.0, true).clamp(0.0, 100.0) }
+            m.peaks[12]
         } else {
             m.tone_2025(background_of(r, dark), pal)
         },
@@ -628,10 +661,19 @@ fn Material.chroma_boost(m: Material, r: Role) -> f64 {
 }
 
 fn Material.color(mut m: Material, r: Role, pal: u64) -> Hct {
-    if !m.new { return m.accent(pal).at(m.tone_2021(r, pal)) }
+    let p = m.pal[pal]
+    if !m.new { return m.make(p.hue, p.chroma, m.tone_2021(r, pal)) }
     let tone = m.tone_2025(r, pal)
     // The 2025 spec takes these from the plain neutral palette
-    let p = m.pal[if pal == NEUTRAL_VARIANT && r != .Key { NEUTRAL } else { pal }]
+    if pal == NEUTRAL_VARIANT && r != .Key { p = m.pal[NEUTRAL] }
     let boost = m.chroma_boost(r)
-    Hct.from(p.hue, if boost == 1.0 { p.chroma } else { p.chroma * boost }, tone)
+    m.make(p.hue, if boost == 1.0 { p.chroma } else { p.chroma * boost }, tone)
+}
+
+/// `Hct.from`, once for each colour: many roles share theirs.
+fn Material.make(mut m: Material, hue: f64, chroma: f64, tone: f64) -> Hct {
+    for (of, c) in m.made { if of == (hue, chroma, tone) { return c } }
+    let c = Hct.from(hue, chroma, tone)
+    m.made.push(((hue, chroma, tone), c))
+    c
 }

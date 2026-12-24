@@ -130,9 +130,13 @@ pub fn Lab.rgb(c: Lab) -> u32 {
     rgb_from_xyz([lab_invf(fx) * WHITE[0], lab_invf(fy) * WHITE[1], lab_invf(fz) * WHITE[2]])
 }
 
-/// The CAM16 dimensions this program uses.
+/// The CAM16 dimensions this program uses, and the luminance.
 @derive(Copy)
-struct Cam { hue: f64, chroma: f64, jstar: f64, astar: f64, bstar: f64 }
+struct Cam { hue: f64, chroma: f64, lightness: f64, y: f64 }
+
+/// A colour in CAM16-UCS, where it can be mixed with others.
+@derive(Copy)
+struct Ucs { j: f64, a: f64, b: f64 }
 
 /// CAM16's cone response compression, `x` already scaled by the luminance.
 fn compress(x: f64) -> f64 {
@@ -166,15 +170,14 @@ fn Cam.of(linear: [f64; 3]) -> Cam {
     let p1 = 50000.0 / 13.0 * e_hue * VC_NBB
     let t = p1 * a.hypot(b) / (u + 0.305)
     let chroma = t.pow(0.9) * VC_T * (lightness / 100.0).sqrt()
-    let mstar = (0.0228 * (chroma * VC_FL_ROOT)).log1p() / 0.0228
-    let h = radians(hue)
-    Cam {
-        hue,
-        chroma,
-        jstar: fma(100.0, 0.007, 1.0) * lightness / fma(0.007, lightness, 1.0),
-        astar: mstar * h.cos(),
-        bstar: mstar * h.sin(),
-    }
+    Cam { hue, chroma, lightness, y }
+}
+
+fn Ucs.of(rgb: u32) -> Ucs {
+    let cam = Cam.of(linear_of(rgb))
+    let mstar = (0.0228 * (cam.chroma * VC_FL_ROOT)).log1p() / 0.0228
+    let h = radians(cam.hue)
+    Ucs { j: fma(100.0, 0.007, 1.0) * cam.lightness / fma(0.007, cam.lightness, 1.0), a: mstar * h.cos(), b: mstar * h.sin() }
 }
 
 /// Linear light before chromatic adaptation is undone, for CAM16 correlates.
@@ -188,13 +191,11 @@ fn cone_responses(p2: f64, gamma: f64, h_cos: f64, h_sin: f64) -> [f64; 3] {
     ]
 }
 
-/// The colour `w` of the way from `a` to `b` in CAM16-UCS.
-pub fn mix_rgb(a: u32, b: u32, w: f64) -> u32 {
-    let p = Cam.of(linear_of(a))
-    let q = Cam.of(linear_of(b))
-    let j = fma(q.jstar - p.jstar, w, p.jstar)
-    let astar = fma(q.astar - p.astar, w, p.astar)
-    let bstar = fma(q.bstar - p.bstar, w, p.bstar)
+/// The colour `w` of the way from `p` to `q`.
+fn mix_rgb(p: Ucs, q: Ucs, w: f64) -> u32 {
+    let j = fma(q.j - p.j, w, p.j)
+    let astar = fma(q.a - p.a, w, p.a)
+    let bstar = fma(q.b - p.b, w, p.b)
     let chroma = (astar.hypot(bstar) * 0.0228).expm1() / 0.0228 / VC_FL_ROOT
     let at = bstar.atan2(astar) * (180.0 / PI)
     let h = radians(if at < 0.0 { at + 360.0 } else { at })
@@ -225,10 +226,8 @@ pub fn mix_rgb(a: u32, b: u32, w: f64) -> u32 {
 pub struct Hct { pub hue: f64, pub chroma: f64, pub tone: f64, pub rgb: u32 }
 
 pub fn Hct.of(rgb: u32) -> Hct {
-    let linear = linear_of(rgb)
-    let cam = Cam.of(linear)
-    let y = transform(linear, SRGB_TO_XYZ)[1]
-    Hct { hue: cam.hue, chroma: cam.chroma, tone: fma(116.0, lab_f(y / 100.0), -16.0), rgb }
+    let cam = Cam.of(linear_of(rgb))
+    Hct { hue: cam.hue, chroma: cam.chroma, tone: fma(116.0, lab_f(cam.y / 100.0), -16.0), rgb }
 }
 
 /// The closest displayable colour: same hue and tone, with as much of the chroma as fits.
@@ -321,8 +320,9 @@ fn nth_vertex(y: f64, n: u64) -> Option<[f64; 3]> {
     if solved >= 0.0 && solved <= 100.0 { .Some(v) } else { .None }
 }
 
-/// The two neighbouring vertices whose hues surround `hue`.
-fn bisect_to_segment(y: f64, hue: f64) -> ([f64; 3], [f64; 3]) {
+/// The two neighbouring vertices whose hues surround `hue`, and the first one's hue. A `y` between 0 and 100
+/// has at least three vertices.
+fn bisect_to_segment(y: f64, hue: f64) -> ([f64; 3], [f64; 3], f64) {
     let left: [f64; 3] = [-1.0; 3]
     let right = left
     let left_hue = 0.0
@@ -349,15 +349,12 @@ fn bisect_to_segment(y: f64, hue: f64) -> ([f64; 3], [f64; 3]) {
             }
         }
     }
-    (left, right)
+    (left, right, left_hue)
 }
 
 /// The colour of luminance `y` and hue `hue` with the most chroma.
 fn bisect_to_limit(y: f64, hue: f64) -> [f64; 3] {
-    let segment = bisect_to_segment(y, hue)
-    let left = segment.0
-    let right = segment.1
-    let left_hue = hue_of(left)
+    let (left, right, left_hue) = bisect_to_segment(y, hue)
     for axis in 0..3u64 {
         if (left[axis] - right[axis]).abs() <= 2.220446049250313e-16 { continue }
         let l = true_delinearized(left[axis]) - 0.5

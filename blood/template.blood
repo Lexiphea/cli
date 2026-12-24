@@ -269,6 +269,16 @@ fn push_ansi(mut out: std.bytes.Bytes, c: str, code: str) {
     out.push_str("\x1b]")
     out.push_str(code)
     out.push_str(";rgb:")
+    let b: [u8] = c
+    if b.len() >= 6 && !b[..6].any({ x => x >= 0x80 }) {
+        out.push_bytes(b[0..2])
+        out.push_byte('/')
+        out.push_bytes(b[2..4])
+        out.push_byte('/')
+        out.push_bytes(b[4..6])
+        out.push_str("\x1b\\")
+        return
+    }
     out.push_str(char_slice(c, 0, 2))
     out.push_byte('/')
     out.push_str(char_slice(c, 2, 4))

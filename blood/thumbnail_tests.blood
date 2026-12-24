@@ -123,3 +123,33 @@ test "progressive refinement passes 62 bits at once, and stops at the band's end
         assert jpeg_thumb(damaged, 0) is .None
     }
 }
+
+/// Undo a row's filter byte by byte, as the PNG specification has it.
+fn unfilter_plainly(row: [u8], above: [u8], filter: u8, bpp: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..row.len() {
+        let left: i32 = if i >= bpp { out[i - bpp].to_i32() } else { 0 }
+        let up: i32 = above[i].to_i32()
+        let corner: i32 = if i >= bpp { above[i - bpp].to_i32() } else { 0 }
+        let p = left + up - corner
+        let (a, b, c) = ((p - left).abs(), (p - up).abs(), (p - corner).abs())
+        let guess: i32 = if filter == 1 { left } else if filter == 2 { up } else if filter == 3 { (left + up) / 2 }
+            else if a <= b && a <= c { left } else if b <= c { up } else { corner }
+        out.push(((row[i].to_i32() + guess) % 256).to_u8())
+    }
+    out
+}
+
+test "rows of any length and filter come out as the specification says" {
+    let state: u64 = 3
+    for bpp in 1..5u64 { for filter in [1u8, 2, 3, 4] { for pixels in 1..90u64 {
+        let bytes = pixels * bpp
+        let raw: Vec<u8> = []
+        // Mostly extremes, where differences are large
+        for _ in 0..bytes * 2 + 7 { raw.push([0u8, 1, 127, 128, 254, 255, next_index(mut state, 256).to_u8()][next_index(mut state, 7)]) }
+        let want = unfilter_plainly(raw[bytes + 7..], raw[..bytes], filter, bpp)
+        let before = raw[..bytes + 7].to_vec()
+        unfilter(mut raw[0..bytes * 2 + 7], filter, bytes, bpp)
+        assert raw[bytes + 7..].eq(want) && raw[..bytes + 7].eq(before)
+    } } }
+}

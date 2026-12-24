@@ -39,6 +39,7 @@ pub struct Paths {
 
 /// Drops `//`, `/./` and trailing slashes, as pathlib does (`..` stays).
 pub fn clean_path(p: str) -> str {
+    if is_clean(p) { return p.clone() }
     let out = ""
     if p.starts_with("/") { out.push("/") }
     let first = true
@@ -49,6 +50,18 @@ pub fn clean_path(p: str) -> str {
         first = false
     }
     out
+}
+
+/// Whether every part of a path is one that `clean_path` keeps.
+fn is_clean(p: str) -> bool {
+    let b: [u8] = p
+    let start: u64 = if b.len() > 0 && b[0] == '/' { 1 } else { 0 }
+    for i in start..b.len() + 1 {
+        if i < b.len() && b[i] != '/' { continue }
+        if i == start || (i == start + 1 && b[start] == '.') { return false }
+        start = i + 1
+    }
+    true
 }
 
 priv fn env_dir(name: str, home: str, fallback: str) -> str needs { std.sys.Env } {
@@ -508,8 +521,7 @@ pub fn hash_file(path: str) -> str needs { std.os.Libc } fails { std.os.Errno } 
 
 /// What identifies a file's current contents: device, inode, size, mtime and ctime. The text matches
 /// the Rust CLI's, which shares this cache.
-pub fn file_stamp(path: str) -> str needs { std.os.Libc } fails { std.os.Errno } {
-    let st = std.os.stat_bytes(path)?
+fn stamp_of(st: std.sys.CStat) -> str {
     let m = std.sys.stat_mtime(st)
     let c = std.sys.stat_ctime(st)
     "${std.sys.stat_dev(st)} ${std.sys.stat_ino(st)} ${std.sys.stat_size(st)} ${m.sec}.${m.nsec} ${c.sec}.${c.nsec}"
@@ -525,8 +537,9 @@ priv fn memo_lookup(key: str, stamp: str) -> Option<str> needs { std.os.Libc } {
 /// Where a file's remembered digest lives, and the digest if it still holds.
 pub struct Memo { pub key: str, pub stamp: str, pub hash: Option<str> }
 
-pub fn memo_find(memo: str, path: str) -> Memo needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
-    let stamp = file_stamp(path)?
+/// `st` is the file's `stat`.
+pub fn memo_find(memo: str, path: str, st: std.sys.CStat) -> Memo needs { std.sys.Fs, std.os.Libc } {
+    let stamp = stamp_of(st)
     let absolute = if path.starts_with("/") { clean_path(path) } else {
         clean_path(std.path.join(canonical(".") ?? "/", path))
     }

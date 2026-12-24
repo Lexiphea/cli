@@ -17,6 +17,7 @@ struct Moments { w: Vec<i64>, r: Vec<i64>, g: Vec<i64>, b: Vec<i64>, sq: Vec<f64
 @derive(Copy)
 struct Cube { lo: [u64; 3], hi: [u64; 3] }
 
+@overflow(wrap)
 fn cell(r: u64, g: u64, b: u64) -> u64 { (r * SIDE + g) * SIDE + b }
 
 fn Moments.of(counts: Map<u32, u32>) -> Moments {
@@ -34,6 +35,13 @@ fn Moments.of(counts: Map<u32, u32>) -> Moments {
         m.b[at] += b * k
         m.sq[at] += (k * (r * r + g * g + b * b)).to_f64()
     }
+    m.add_up()
+    m
+}
+
+/// Turn each cell into the sum of all cells up to it. An image's sums are far from overflowing.
+@overflow(wrap)
+fn Moments.add_up(mut m: Moments) {
     for r in 1..SIDE {
         let area: [[i64; 4]; 33] = [[0; 4]; 33]
         let area_sq: [f64; 33] = [0.0; 33]
@@ -58,12 +66,13 @@ fn Moments.of(counts: Map<u32, u32>) -> Moments {
             }
         }
     }
-    m
 }
 
+@overflow(wrap)
 fn volume(c: Cube, m: [i64]) -> i64 { face(c, m, 0, c.hi[0]) - face(c, m, 0, c.lo[0]) }
 
 /// The sum up to `at` along `axis`, within the box on the other two.
+@overflow(wrap)
 fn face(c: Cube, m: [i64], axis: u64, at: u64) -> i64 {
     let lo = c.lo
     let hi = c.hi
@@ -76,6 +85,7 @@ fn Cube.cells(c: Cube) -> u64 { (c.hi[0] - c.lo[0]) * (c.hi[1] - c.lo[1]) * (c.h
 
 fn squares(r: f64, g: f64, b: f64) -> f64 { fma(b, b, fma(r, r, g * g)) }
 
+@overflow(wrap)
 fn Moments.variance(m: Moments, c: Cube) -> f64 {
     if c.cells() <= 1 { return 0.0 }
     let q = m.sq
@@ -88,6 +98,7 @@ fn Moments.variance(m: Moments, c: Cube) -> f64 {
 
 /// Where along `axis` to cut the box so that both halves are most uniform, 0 for nowhere, and how
 /// uniform that makes them.
+@overflow(wrap)
 fn Moments.best_cut(m: Moments, c: Cube, axis: u64, whole: [f64; 4]) -> (u64, f64) {
     let base: [i64; 4] = [face(c, m.w, axis, c.lo[axis]), face(c, m.r, axis, c.lo[axis]), face(c, m.g, axis, c.lo[axis]), face(c, m.b, axis, c.lo[axis])]
     let best: f64 = 0.0
@@ -123,6 +134,7 @@ fn Moments.cut(m: Moments, mut c: Cube) -> Option<Cube> {
 }
 
 /// Up to 128 colours, each the average of a box of similar ones.
+@inline(never)
 fn wu(counts: Map<u32, u32>) -> Vec<u32> {
     let m = Moments.of(counts)
     let cubes: Vec<Cube> = [Cube { lo: [0; 3], hi: [SIDE - 1; 3] }]
@@ -284,6 +296,7 @@ fn collect(row: [f64], cutoff: f64, mut out: [f64]) -> u64 {
 /// center's row of distances are under four times its own. The row is sorted in place each round, so its
 /// diagonal, which isn't set again, holds whatever the last sort left there. Counting gives the same `k`
 /// without the sorts, and the diagonal only matters when center `k` would be the nearest.
+@inline(never)
 @overflow(wrap)
 fn refine(mut centers: Vec<Lab>, mut points: Vec<Point>) -> Vec<u32> {
     let n = centers.len()

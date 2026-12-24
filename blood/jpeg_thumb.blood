@@ -21,14 +21,15 @@ struct Huff {
     /// For each length, where its codes end as 16 bits, and what turns one into its symbol's index
     limit: [u32; 17]
     offset: [i32; 17]
-    /// A code's length << 8 and its symbol, or 0 for a longer code
-    short: Vec<u16>
+    /// A code's length << 8 and its symbol, or 0 for a longer code. An entry for each lookup, so that none
+    /// can miss the table.
+    short: [u16; 4096]
 }
 
 /// `table` is the counts of each length, then the symbols. The package's checks.
 @overflow(wrap)
 fn huff_of(table: [u8]) -> Option<Huff> {
-    let h = Huff { symbols: [0; 256], limit: [0; 17], offset: [0; 17], short: Vec.filled(LOOKS, 0) }
+    let h = Huff { symbols: [0; 256], limit: [0; 17], offset: [0; 17], short: [0; 4096] }
     let code: u32 = 0
     let at: u64 = 0
     for w in 1..17u64 {
@@ -75,21 +76,23 @@ fn extend(bits: u64, size: u64) -> i32 {
 
 /// For each lookup, the DC difference << 8 and all its bits, or 0 when that takes more than a lookup.
 @overflow(wrap)
-fn Huff.differences(h: Huff, mut out: Vec<u32>) -> bool {
+fn Huff.differences(h: Huff) -> Option<[u32; 4096]> {
+    let out: [u32; 4096] = [0; 4096]
     for i in 0..LOOKS {
         let e = h.short[i].to_u64()
         let w = e >> 8
         let size = e & 255
-        if size > 15 { return false }
-        out.push(if e != 0 && w + size <= LOOK { extend(i << (64 - LOOK + w), size).to_u32() << 8 | (w + size).to_u32() } else { 0 })
+        if size > 15 { return .None }
+        if e != 0 && w + size <= LOOK { out[i] = extend(i << (64 - LOOK + w), size).to_u32() << 8 | (w + size).to_u32() }
     }
-    true
+    .Some(out)
 }
 
 /// For each lookup, how to pass all the codes that start in it: their bits in the low byte, how far they
 /// go in the block in the next, and which coefficients they set in the rest. 0 means one code at a time.
 @overflow(wrap)
-fn Huff.skips(h: Huff, most: u64, mut out: Vec<u64>) {
+fn Huff.skips(h: Huff, most: u64) -> [u64; 4096] {
+    let out: [u64; 4096] = [0; 4096]
     for i in 0..LOOKS {
         let at: u64 = 0
         let steps: u64 = 0
@@ -115,8 +118,9 @@ fn Huff.skips(h: Huff, most: u64, mut out: Vec<u64>) {
             }
             at += w + size
         }
-        out.push(set << 16 | steps << 8 | at)
+        out[i] = set << 16 | steps << 8 | at
     }
+    out
 }
 
 // ---- Compressed input ----
@@ -381,22 +385,27 @@ fn read_block(mut top: Top, body: [u8], h: Huff, mut block: [i16]) -> bool {
     k == 64
 }
 
-/// A baseline scan's codes, and which one each component has. The tables of all of them lie one after the
-/// other. A skip is 5 bits for what `Huff.skips` has in its low byte, then the steps.
-struct Coding { dc: Vec<Huff>, ac: Vec<Huff>, differences: Vec<u32>, skips: Vec<u16>, uses: [u64; 3] }
+/// A component's codes in a baseline scan. A skip is 5 bits for what `Huff.skips` has in its low byte, then
+/// the steps.
+struct Coding { dc: Huff, ac: Huff, differences: [u32; 4096], skips: [u16; 4096] }
 
-/// Add a block's difference to `dc`.
+/// The codes of a baseline scan, and which ones each component has.
+struct Codings { list: Vec<Coding>, uses: [u64; 3] }
+
+fn Codings.of(c: Codings, component: u64) -> view Coding { c.list[c.uses[component]] }
+
+/// Add a block's difference to `dc`. `quick` has what `Huff.differences` made of its code.
 @inline(always)
 @overflow(wrap)
-fn Coding.difference(coding: Coding, c: u64, mut t: Top, body: [u8], mut dc: i32) -> bool {
+fn Huff.difference(h: Huff, quick: [u32; 4096], mut t: Top, body: [u8], mut dc: i32) -> bool {
     t.load(body)
-    let d = coding.differences[coding.uses[c] << LOOK | t.bits >> (64 - LOOK)]
+    let d = quick[t.bits >> (64 - LOOK)]
     if d != 0 {
         t.drop((d & 255).to_u64())
         dc += d.to_i32() >> 8
         return true
     }
-    let e = coding.dc[coding.uses[c]].symbol(t.bits)
+    let e = h.symbol(t.bits)
     if e == 0 { return false }
     t.drop(e >> 8)
     dc += extend(t.bits, e & 255)
@@ -407,12 +416,11 @@ fn Coding.difference(coding: Coding, c: u64, mut t: Top, body: [u8], mut dc: i32
 /// Pass the rest of a block.
 @inline(always)
 @overflow(wrap)
-fn Coding.rest(coding: Coding, c: u64, mut t: Top, body: [u8]) -> bool {
-    let skips: [u16] = coding.skips
+fn Coding.rest(coding: Coding, mut t: Top, body: [u8]) -> bool {
     let k: u64 = 1
     while true {
         t.load(body)
-        let e = skips[coding.uses[c] << LOOK | t.bits >> (64 - LOOK)].to_u64()
+        let e = coding.skips[t.bits >> (64 - LOOK)].to_u64()
         let to = k + (e >> 5)
         if to < 64 && e != 0 {
             t.drop(e & 31)
@@ -424,7 +432,7 @@ fn Coding.rest(coding: Coding, c: u64, mut t: Top, body: [u8]) -> bool {
             t.drop(e & 31)
             return true
         }
-        if !pass_one(mut t, coding.ac[coding.uses[c]], mut k) { return false }
+        if !pass_one(mut t, coding.ac, mut k) { return false }
         if k == 64 { return true }
     }
     true
@@ -432,10 +440,10 @@ fn Coding.rest(coding: Coding, c: u64, mut t: Top, body: [u8]) -> bool {
 
 /// Read `count` units from unit `first` on. `before` has the value that each component's next difference adds to.
 @overflow(wrap)
-fn baseline(mut s: Scan, data: [u8], coding: Coding, mut planes: Vec<Plane>, first: u64, count: u64, mut before: [i32; 3]) -> bool {
+fn baseline(mut s: Scan, data: [u8], coding: Codings, mut planes: Vec<Plane>, first: u64, count: u64, mut before: [i32; 3]) -> bool {
     let t = s.top
     let units = planes[0].wide / planes[0].h
-    let block: [i16; 256] = [0; 256]
+    let block: [i16; 64] = [0; 64]
     let ux = first % units
     let uy = first / units
     for _ in 0..count {
@@ -446,23 +454,23 @@ fn baseline(mut s: Scan, data: [u8], coding: Coding, mut planes: Vec<Plane>, fir
         }
         for c in 0..planes.len() {
             let h = planes[c].h
+            let code = coding.of(c)
             for iv in 0..planes[c].v {
                 let by = uy * planes[c].v + iv
                 let row = planes[c].ys.wants(by)
                 for ih in 0..h {
-                    if !coding.difference(c, mut t, s.body, mut before[c]) { return false }
+                    if !code.dc.difference(code.differences, mut t, s.body, mut before[c]) { return false }
                     let bx = ux * h + ih
                     if row && planes[c].xs.wants(bx) {
                         for i in 0..64u64 { block[i] = 0 }
                         let dc = before[c].to_i16()
                         if dc.to_i32() != before[c] { return false }
                         block[0] = dc
-                        let b: [i16] = block[0..64]
-                        if !read_block(mut t, s.body, coding.ac[coding.uses[c]], mut block[0..64]) { return false }
-                        planes[c].take(bx, by, block[0..64])
+                        if !read_block(mut t, s.body, code.ac, mut block) { return false }
+                        planes[c].take(bx, by, block)
                         continue
                     }
-                    if !coding.rest(c, mut t, s.body) { return false }
+                    if !code.rest(mut t, s.body) { return false }
                 }
             }
         }
@@ -491,13 +499,16 @@ struct Mark { at: u64, unit: u64, dc: [i32; 3] }
 
 /// Pass the unit at `m`. False if something is wrong.
 @overflow(wrap)
-fn pass_unit(mut s: Scan, data: [u8], coding: Coding, planes: Vec<Plane>, mut m: Mark) -> bool {
+fn pass_unit(mut s: Scan, data: [u8], coding: Codings, planes: Vec<Plane>, mut m: Mark) -> bool {
     if s.top.at + MARGIN > s.len && !s.refill(data) { return false }
     let t = s.top
     let dc = m.dc
-    for c in 0..planes.len() { for _ in 0..planes[c].h * planes[c].v {
-        if !coding.difference(c, mut t, s.body, mut dc[c]) || !coding.rest(c, mut t, s.body) { return false }
-    } }
+    for c in 0..planes.len() {
+        let code = coding.of(c)
+        for _ in 0..planes[c].h * planes[c].v {
+            if !code.dc.difference(code.differences, mut t, s.body, mut dc[c]) || !code.rest(mut t, s.body) { return false }
+        }
+    }
     if s.last is .Some(n) && t.at * 8 > n * 8 + t.have { return false }
     s.top = t
     m = Mark { at: s.place(), unit: m.unit + 1, dc }
@@ -505,7 +516,7 @@ fn pass_unit(mut s: Scan, data: [u8], coding: Coding, planes: Vec<Plane>, mut m:
 }
 
 /// Find starts of units up to bit `to`, not knowing where one is. The last answer is the first from there on.
-fn guess(mut s: Scan, data: [u8], coding: Coding, planes: Vec<Plane>, to: u64) -> Vec<Mark> {
+fn guess(mut s: Scan, data: [u8], coding: Codings, planes: Vec<Plane>, to: u64) -> Vec<Mark> {
     let out: Vec<Mark> = []
     let m = Mark { at: 0, unit: 0, dc: [0; 3] }
     while m.at < to {
@@ -523,7 +534,7 @@ fn guess(mut s: Scan, data: [u8], coding: Coding, planes: Vec<Plane>, to: u64) -
 
 /// Take the samples from part `lane` of a scan. `hand` has the pipes from each process to the next.
 @overflow(wrap)
-fn unmarked(data: [u8], coding: Coding, mut planes: Vec<Plane>, starts: [u64], lane: u64, total: u64, hand: Vec<std.sys.PipePair>) -> bool needs { Forks } {
+fn unmarked(data: [u8], coding: Codings, mut planes: Vec<Plane>, starts: [u64], lane: u64, total: u64, hand: Vec<std.sys.PipePair>) -> bool needs { Forks } {
     // So that a process's end shows
     for i in 0..hand.len() {
         if i + 1 != lane { std.os.close_quiet(std.os.from_raw(hand[i].read)) }
@@ -606,61 +617,79 @@ fn plain_len(b: [u8]) -> u64 {
 /// Where a block's coefficients start.
 fn Plane.slot(p: Plane, bx: u64, by: u64) -> u64 { (p.row_slot[by] + p.col_slot[bx]).to_u64() * 64 }
 
-/// The first bits of DC values. The scan has `p.count` components from `only` on, and `mine` is the one to keep.
+/// A block of a unit: its component and its place there.
+@derive(Copy)
+struct Spot { c: u64, across: u64, down: u64, h: u64, v: u64 }
+
+/// The blocks in a unit of a scan of `p.count` components from `only` on. On its own, a component has units
+/// of one block. Also how many units go across and down.
+fn spots_of(p: Part, planes: Vec<Plane>, only: u64) -> (Vec<Spot>, u64, u64) {
+    let first = planes[only]
+    if p.count == 1 { return ([Spot { c: only, across: 0, down: 0, h: 1, v: 1 }], first.across, first.down) }
+    let out: Vec<Spot> = []
+    for c in 0..p.count {
+        let (h, v) = (planes[c].h, planes[c].v)
+        for down in 0..v { for across in 0..h { out.push(Spot { c, across, down, h, v }) } }
+    }
+    (out, first.wide / first.h, first.high / first.v)
+}
+
+/// The first bits of DC values. `mine` is the first component to keep and the one after the last.
 @overflow(wrap)
-fn dc_scan(mut s: Scan, data: [u8], p: Part, codes: [Huff], mut planes: Vec<Plane>, only: u64, mine: u64) -> bool {
+fn dc_scan(mut s: Scan, data: [u8], p: Part, codes: [Huff], mut planes: Vec<Plane>, only: u64, mine: (u64, u64)) -> bool {
     let t = s.top
     let before: [i64; 3] = [0; 3]
-    let first = planes[only]
-    let (units, rows) = if p.count == 1 { (first.across, first.down) } else { (first.wide / first.h, first.high / first.v) }
-    for uy in 0..rows { for ux in 0..units {
-        if t.at + MARGIN > s.len {
-            s.top = t
-            if !s.refill(data) { return false }
-            t = s.top
+    let (spots, units, rows) = spots_of(p, planes, only)
+    let quick: Vec<[u32; 4096]> = []
+    for h in codes {
+        let .Some(q) = h.differences() else { return false }
+        quick.push(q)
+    }
+    // Whether the row of blocks that each spot is in has pixels to keep
+    let wanted: Vec<bool> = Vec.filled(spots.len(), false)
+    for uy in 0..rows {
+        for i in 0..spots.len() {
+            let b = spots[i]
+            wanted[i] = b.c >= mine.0 && b.c < mine.1 && planes[b.c].ys.wants(uy * b.v + b.down)
         }
-        for i in 0..p.count {
-            let c = only + i
-            let (h, v) = if p.count == 1 { (1u64, 1u64) } else { (planes[c].h, planes[c].v) }
-            for iv in 0..v { for ih in 0..h {
-                t.load(s.body)
-                let e = codes[i].symbol(t.bits)
-                if e == 0 { return false }
-                t.drop(e >> 8)
-                before[i] += extend(t.bits, e & 255).to_i64()
-                t.drop(e & 255)
-                if before[i] != before[i].to_i32().to_i64() { return false }
-                let (bx, by) = (ux * h + ih, uy * v + iv)
-                if c == mine && planes[c].ys.wants(by) && planes[c].xs.wants(bx) {
-                    let value = before[i] << p.low.to_i64()
+        for ux in 0..units {
+            if t.at + MARGIN > s.len {
+                s.top = t
+                if !s.refill(data) { return false }
+                t = s.top
+            }
+            for i in 0..spots.len() {
+                let b = spots[i]
+                let k = b.c - only
+                let d: i32 = 0
+                if !codes[k].difference(quick[k], mut t, s.body, mut d) { return false }
+                before[k] += d.to_i64()
+                if before[k] != before[k].to_i32().to_i64() { return false }
+                let bx = ux * b.h + b.across
+                if wanted[i] && planes[b.c].xs.wants(bx) {
+                    let value = before[k] << p.low.to_i64()
                     if value != value.to_i16().to_i64() { return false }
-                    let at = planes[c].slot(bx, by)
-                    planes[c].coeffs[at] = value.to_i16()
+                    let at = planes[b.c].slot(bx, uy * b.v + b.down)
+                    planes[b.c].coeffs[at] = value.to_i16()
                 }
-            } }
+            }
         }
-    } }
+    }
     s.top = t
     s.last is .None || s.refill(data)
 }
 
 /// The next bit of DC values: one per block.
 @overflow(wrap)
-fn dc_refine(mut s: Scan, data: [u8], p: Part, mut planes: Vec<Plane>, only: u64, mine: u64) -> bool {
+fn dc_refine(mut s: Scan, data: [u8], p: Part, mut planes: Vec<Plane>, only: u64, mine: (u64, u64)) -> bool {
     let t = s.top
-    let first = planes[only]
-    let (units, rows) = if p.count == 1 { (first.across, first.down) } else { (first.wide / first.h, first.high / first.v) }
-    let each: u64 = 0
-    for i in 0..p.count { each += if p.count == 1 { 1 } else { planes[only + i].h * planes[only + i].v } }
+    let (spots, units, rows) = spots_of(p, planes, only)
     for uy in 0..rows {
         let wanted = false
-        for i in 0..p.count {
-            let v = if p.count == 1 { 1u64 } else { planes[only + i].v }
-            for iv in 0..v { if only + i == mine && planes[mine].ys.wants(uy * v + iv) { wanted = true } }
-        }
+        for b in spots { if b.c >= mine.0 && b.c < mine.1 && planes[b.c].ys.wants(uy * b.v + b.down) { wanted = true } }
         if !wanted {
             s.top = t
-            if !s.pass(data, units * each) { return false }
+            if !s.pass(data, units * spots.len()) { return false }
             t = s.top
             continue
         }
@@ -671,17 +700,13 @@ fn dc_refine(mut s: Scan, data: [u8], p: Part, mut planes: Vec<Plane>, only: u64
                 t = s.top
             }
             t.load(s.body)
-            for i in 0..p.count {
-                let c = only + i
-                let (h, v) = if p.count == 1 { (1u64, 1u64) } else { (planes[c].h, planes[c].v) }
-                for iv in 0..v { for ih in 0..h {
-                    let (bx, by) = (ux * h + ih, uy * v + iv)
-                    if t.bits >> 63 != 0 && c == mine && planes[c].ys.wants(by) && planes[c].xs.wants(bx) {
-                        let at = planes[c].slot(bx, by)
-                        planes[c].coeffs[at] |= (1u64 << p.low).to_i16()
-                    }
-                    t.drop(1)
-                } }
+            for b in spots {
+                let (bx, by) = (ux * b.h + b.across, uy * b.v + b.down)
+                if t.bits >> 63 != 0 && b.c >= mine.0 && b.c < mine.1 && planes[b.c].ys.wants(by) && planes[b.c].xs.wants(bx) {
+                    let at = planes[b.c].slot(bx, by)
+                    planes[b.c].coeffs[at] |= (1u64 << p.low).to_i16()
+                }
+                t.drop(1)
             }
         }
     }
@@ -701,7 +726,7 @@ fn Top.run_of_ends(mut s: Top, run: u64) -> u64 {
 
 /// The first bits of a band of AC values.
 @overflow(wrap)
-fn ac_scan(mut s: Scan, data: [u8], p: Part, h: Huff, skips: [u64], mut plane: Plane) -> bool {
+fn ac_scan(mut s: Scan, data: [u8], p: Part, h: Huff, skips: [u64; 4096], mut plane: Plane) -> bool {
     let t = s.top
     let track = plane.set.len() > 0
     let most = 15 - p.low
@@ -807,29 +832,37 @@ fn refine_block(mut top: Top, body: [u8], mut coeffs: [i16], which: u64, bit: i1
 
 /// The next bit of a band of AC values, and the ones that start with it.
 @overflow(wrap)
-fn ac_refine(mut s: Scan, data: [u8], p: Part, h: Huff, mut plane: Plane) -> bool {
+fn ac_refine(mut s: Scan, data: [u8], p: Part, h: Huff, skips: [u64; 4096], mut plane: Plane) -> bool {
     let t = s.top
     let band = ~0u64 << p.from & ~0u64 >> (63 - p.to)
-    let bit = 1i16 << p.low.to_i16()
     let wide = plane.wide
+    let across = plane.across
     let ends: u64 = 0
     for by in 0..plane.down {
         let row = plane.ys.wants(by)
         let bx: u64 = 0
-        while bx < plane.across {
+        while bx < across {
             if t.at + MARGIN > s.len {
                 s.top = t
                 if !s.refill(data) { return false }
                 t = s.top
             }
-            let wanted = row && plane.xs.wants(bx)
-            if ends > 0 && !wanted {
+            if row && plane.xs.wants(bx) {
+                let at = plane.slot(bx, by)
+                let new: u64 = 0
+                if !refine_wanted(mut t, s.body, p, h, plane.set[by * wide + bx] & band, mut plane.coeffs[at..at + 64], mut new, mut ends) { return false }
+                plane.set[by * wide + bx] |= new
+                bx += 1
+                continue
+            }
+            let set = plane.set.slice_mut(by * wide, by * wide + across)
+            if ends > 0 {
                 // Blocks without more codes only have a bit for each value they had
-                let to = std.num.min(plane.across, bx + ends)
+                let to = std.num.min(across, bx + ends)
                 let n: u64 = 0
                 let from = bx
                 while bx < to && !(row && plane.xs.wants(bx)) {
-                    n += (plane.set[by * wide + bx] & band).popcount()
+                    n += (set[bx] & band).popcount()
                     bx += 1
                 }
                 ends -= bx - from
@@ -843,68 +876,111 @@ fn ac_refine(mut s: Scan, data: [u8], p: Part, h: Huff, mut plane: Plane) -> boo
                 }
                 continue
             }
-            let block = by * wide + bx
-            bx += 1
-            let had = plane.set[block] & band
-            let at = if wanted { plane.slot(bx - 1, by) } else { 0 }
+            let had = set[bx] & band
             let k = p.from
             let new: u64 = 0
-            if ends == 0 {
-                while k <= p.to {
-                    t.load(s.body)
-                    let e = h.symbol(t.bits)
-                    let run = (e >> 4) & 15
-                    let size = e & 15
-                    if e == 0 || size > 1 { return false }
-                    t.drop(e >> 8)
-                    if size == 0 && run != 15 {
-                        ends = t.run_of_ends(run)
-                        break
+            while k <= p.to {
+                t.load(s.body)
+                let ahead = had >> k
+                if ahead == 0 {
+                    // Without values to refine, the codes are like a first scan's
+                    let e = skips[t.bits >> (64 - LOOK)]
+                    let to = k + ((e >> 8) & 255)
+                    if e != 0 && (to <= p.to + 1 || (to >= BLOCK_END && to <= BLOCK_END + p.to)) {
+                        t.drop(e & 255)
+                        new |= e >> 16 << k
+                        k = to
+                        continue
                     }
-                    let positive = t.bits >> 63 != 0
-                    t.drop(size)
-                    // It goes after `run` more zeros, and each value before it has another bit. So look that
-                    // far, then as much further as there were values, until there are no more.
-                    let ahead = had >> k
-                    let far = run
-                    while true {
-                        // No encoder looks for zeros that aren't there
-                        if k + far > p.to { return false }
-                        let now = run + (ahead & (2u64 << far) - 1).popcount()
-                        if now == far { break }
-                        far = now
-                    }
-                    if far != run {
-                        if wanted {
-                            t.load(s.body)
-                            refine_block(mut t, s.body, mut plane.coeffs[at..at + 64], had & ((1u64 << far) - 1) << k, bit)
-                        } else {
-                            if far - run > 38 { t.load(s.body) }
-                            t.pass_few(s.body, far - run)
-                        }
-                    }
-                    k += far
-                    if size != 0 {
-                        new |= 1u64 << k
-                        if wanted { plane.coeffs[at + ZIGZAG[k]] = if positive { bit } else { -bit } }
-                    }
-                    k += 1
                 }
-            }
-            if ends > 0 {
-                let rest = if k < 64 { had & ~0u64 << k } else { 0u64 }
-                if rest != 0 {
+                let e = h.symbol(t.bits)
+                let run = (e >> 4) & 15
+                let size = e & 15
+                if e == 0 || size > 1 { return false }
+                t.drop(e >> 8)
+                if size == 0 && run != 15 {
+                    ends = t.run_of_ends(run) - 1
+                    // The rest of this block, as above
                     t.load(s.body)
-                    if wanted { refine_block(mut t, s.body, mut plane.coeffs[at..at + 64], rest, bit) }
-                    else { t.pass_few(s.body, rest.popcount()) }
+                    t.pass_few(s.body, ahead.popcount())
+                    break
                 }
-                ends -= 1
+                t.drop(size)
+                let far = reach(ahead, run, p.to - k)
+                if far > p.to - k { return false }
+                if far - run > 38 { t.load(s.body) }
+                t.pass_few(s.body, far - run)
+                k += far
+                if size != 0 { new |= 1u64 << k }
+                k += 1
             }
-            plane.set[block] |= new
+            set[bx] |= new
+            bx += 1
         }
     }
     s.top = t
     s.last is .None || s.refill(data)
+}
+
+/// How far a code goes that passes `run` zeros. Each value before that has another bit. So look that far, then
+/// as much further as there were values, until there are no more. More than `most` if that is not enough.
+@inline(always)
+@overflow(wrap)
+fn reach(ahead: u64, run: u64, most: u64) -> u64 {
+    let far = run
+    // No encoder looks for zeros that aren't there
+    while far <= most {
+        let now = run + (ahead & (2u64 << far) - 1).popcount()
+        if now == far { break }
+        far = now
+    }
+    far
+}
+
+/// The same for a block with pixels to take, which needs its values. `ends` is how many blocks without more
+/// codes come next, this one included when it isn't 0.
+@inline(never)
+@overflow(wrap)
+fn refine_wanted(mut top: Top, body: [u8], p: Part, h: Huff, had: u64, mut coeffs: [i16], mut new: u64, mut ends: u64) -> bool {
+    let t = top
+    let bit = 1i16 << p.low.to_i16()
+    let k = p.from
+    while ends == 0 && k <= p.to {
+        t.load(body)
+        let e = h.symbol(t.bits)
+        let run = (e >> 4) & 15
+        let size = e & 15
+        if e == 0 || size > 1 { return false }
+        t.drop(e >> 8)
+        if size == 0 && run != 15 {
+            ends = t.run_of_ends(run)
+            break
+        }
+        let positive = t.bits >> 63 != 0
+        t.drop(size)
+        let far = reach(had >> k, run, p.to - k)
+        if far > p.to - k { return false }
+        if far != run {
+            t.load(body)
+            refine_block(mut t, body, mut coeffs, had & ((1u64 << far) - 1) << k, bit)
+        }
+        k += far
+        if size != 0 {
+            new |= 1u64 << k
+            coeffs[ZIGZAG[k]] = if positive { bit } else { -bit }
+        }
+        k += 1
+    }
+    if ends > 0 {
+        let rest = if k < 64 { had & ~0u64 << k } else { 0u64 }
+        if rest != 0 {
+            t.load(body)
+            refine_block(mut t, body, mut coeffs, rest, bit)
+        }
+        ends -= 1
+    }
+    top = t
+    true
 }
 
 /// Pass up to 64 bits, with 56 of them here.
@@ -918,9 +994,9 @@ fn Top.pass_few(mut s: Top, body: [u8], n: u64) {
     } else { s.drop(n) }
 }
 
-/// Read the scans of one component, then take its samples.
-fn progressive(data: [u8], j: Jpeg, mut planes: Vec<Plane>, c: u64) -> bool {
-    {
+/// Read the scans of components `mine.0` to `mine.1`, the last one not included, then take their samples.
+fn progressive(data: [u8], j: Jpeg, mut planes: Vec<Plane>, mine: (u64, u64)) -> bool {
+    for c in mine.0..mine.1 {
         let (cols, wide) = planes[c].xs.slots()
         let (rows, high) = planes[c].ys.slots()
         for i in 0..rows.len() { rows[i] *= wide.to_u32() }
@@ -931,24 +1007,21 @@ fn progressive(data: [u8], j: Jpeg, mut planes: Vec<Plane>, c: u64) -> bool {
     }
     let s = scan_of(0, 0)
     for p in j.scans {
-        if p.count == 1 && p.dc[1] != c { continue }
+        if p.count == 1 && (p.dc[1] < mine.0 || p.dc[1] >= mine.1) { continue }
         s.restart(p.start, p.end)
-        let only = if p.count == 1 { c } else { 0 }
+        let only = if p.count == 1 { p.dc[1] } else { 0 }
         let good = if p.from == 0 && p.high == 0 {
             let codes: Vec<Huff> = []
-            for i in 0..p.count { if huff_at(data, p.dc[if p.count == 1 { 0 } else { i }]) is .Some(h) { codes.push(h) } }
-            codes.len() == p.count && dc_scan(mut s, data, p, codes, mut planes, only, c)
-        } else if p.from == 0 { dc_refine(mut s, data, p, mut planes, only, c) } else {
+            for i in 0..p.count { if huff_at(data, p.dc[i]) is .Some(h) { codes.push(h) } }
+            codes.len() == p.count && dc_scan(mut s, data, p, codes, mut planes, only, mine)
+        } else if p.from == 0 { dc_refine(mut s, data, p, mut planes, only, mine) } else {
             let .Some(h) = huff_at(data, p.ac[0]) else { return false }
-            if p.high > 0 { ac_refine(mut s, data, p, h, mut planes[only]) } else {
-                let skips: Vec<u64> = Vec.with_capacity(LOOKS)
-                h.skips(15 - p.low, mut skips)
-                ac_scan(mut s, data, p, h, skips, mut planes[only])
-            }
+            if p.high > 0 { ac_refine(mut s, data, p, h, h.skips(1), mut planes[only]) }
+            else { ac_scan(mut s, data, p, h, h.skips(15 - p.low), mut planes[only]) }
         }
         if !good { return false }
     }
-    planes[c].finish()
+    for c in mine.0..mine.1 { planes[c].finish() }
     true
 }
 
@@ -1172,26 +1245,28 @@ fn jpeg_thumb(data: [u8], helpers: u64) -> Option<Rgb8> needs { Forks } {
     if (ux * uy + 7) / 8 > j.scans[0].end - j.scans[0].start { return .None }
     if j.progressive {
         let n = planes.len()
-        if !share(if helpers >= 2 && j.w * j.h > 1 << 20 { n } else { 1 }, n, mut planes, { i, mut planes => progressive(data, j, mut planes, i) }) { return .None }
+        // Components share the scans of DC values, so one process reads them all at once
+        let good = if helpers >= 2 && j.w * j.h > 1 << 20 { share(n, n, mut planes, { i, mut planes => progressive(data, j, mut planes, (i, i + 1)) }) }
+            else { progressive(data, j, mut planes, (0, n)) }
+        if !good { return .None }
         return .Some(render(planes, xs, ys, mh == 2, mv == 2))
     }
     if j.scans.len() != 1 { return .None }
     let p = j.scans[0]
-    let coding = Coding { dc: [], ac: [], differences: Vec.with_capacity(LOOKS * 3), skips: Vec.with_capacity(LOOKS * 3), uses: [0; 3] }
+    let coding = Codings { list: [], uses: [0; 3] }
     for i in 0..p.count {
         if i > 0 && p.dc[i] == p.dc[i - 1] && p.ac[i] == p.ac[i - 1] {
             coding.uses[i] = coding.uses[i - 1]
             continue
         }
-        coding.uses[i] = coding.dc.len()
+        coding.uses[i] = coding.list.len()
         let dc = huff_at(data, p.dc[i])?
         let ac = huff_at(data, p.ac[i])?
-        if !dc.differences(mut coding.differences) { return .None }
-        let skips: Vec<u64> = Vec.with_capacity(LOOKS)
-        ac.skips(15, mut skips)
-        for e in skips { coding.skips.push(((e >> 8 & 255) << 5 | e & 31).to_u16()) }
-        coding.dc.push(dc)
-        coding.ac.push(ac)
+        let differences = dc.differences()?
+        let long = ac.skips(15)
+        let skips: [u16; 4096] = [0; 4096]
+        for k in 0..LOOKS { skips[k] = ((long[k] >> 8 & 255) << 5 | long[k] & 31).to_u16() }
+        coding.list.push(Coding { dc, ac, differences, skips })
     }
     let total = ux * uy
     let interval = if j.interval == 0 { total } else { j.interval }
