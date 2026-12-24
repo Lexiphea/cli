@@ -1,4 +1,4 @@
-/// `caelestia shell`: start, stop or message the Quickshell config, or the Rust shell when its branch is checked out.
+/// `caelestia shell`: start, stop or message the Rust shell, or the Quickshell config when the Rust one is not installed.
 namespace caelestia
 
 fn cannot_run(e: std.os.Errno) -> Stop { Stop.Fail { msg: "cannot run qs: ${errno_text(e.code)}" } }
@@ -23,11 +23,10 @@ fn exec_program(argv: Vec<str>) needs { Sys, std.sys.ProcSys } fails { Stop } {
 /// Replace this process with `qs -c caelestia <args>`.
 fn exec_qs(args: [str]) needs { Sys, std.sys.ProcSys } fails { Stop } { exec_program(qs(args))? }
 
-/// The Rust shell's binary, if its branch is checked out. caelestia-shell.service picks the shell the same way.
+/// The Rust shell's binary, if it is installed.
 fn rust_shell(p: Paths) -> Option<str> needs { Sys } {
-    let live = "${p.config}/quickshell/caelestia"
-    let bin = "$live/build/rust/release/caelestia-rs"
-    if is_file("$live/rs/Cargo.toml") && path_mode(bin) & 0o111 != 0 { .Some(bin) } else { .None }
+    let bin = "${p.home}/.local/bin/caelestia-rs"
+    if path_mode(bin) & 0o111 != 0 { .Some(bin) } else { .None }
 }
 
 fn rust_command(move bin: str, o: Opts) -> Vec<str> {
@@ -46,8 +45,7 @@ fn rust_command(move bin: str, o: Opts) -> Vec<str> {
 }
 
 pub fn run_shell(mut c: Ctx, o: Opts) needs { Sys, std.sys.ProcSys } fails { Stop } {
-    // Quickshell still runs while the Rust shell builds after a switch
-    if rust_shell(c.p) is .Some(bin) && ipc_socket(c.p) is .None { exec_program(rust_command(move bin, o))? }
+    if rust_shell(c.p) is .Some(bin) { exec_program(rust_command(move bin, o))? }
     // The shell logs a warning for every wallpaper thumbnail it hasn't cached yet
     let noise = "Cannot open: file://${c.p.c_cache}/imagecache/"
     let rules: Vec<str> = if o.has("log-rules") { [o.value("log-rules")] } else { [] }
