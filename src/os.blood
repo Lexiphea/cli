@@ -258,7 +258,7 @@ pub struct Spawn {
     pub env: Option<Vec<str>> = .None
     /// Its own session, so it can outlive us
     pub detached: bool = false
-    /// For `run_status` and `run_input`: kill it and fail with ETIMEDOUT after this many milliseconds
+    /// Kill it and fail with ETIMEDOUT when `run_*` waits longer than this many milliseconds
     pub limit: i32 = -1
 }
 
@@ -339,7 +339,7 @@ pub fn run_output(argv: Vec<str>, how: Spawn) -> (std.sys.Exit, std.bytes.Bytes)
     let c = spawn(argv, Spawn { stdout: .Capture, ..how.clone() })?
     let out = std.bytes.Bytes.with_capacity(65536)
     let read = try {
-        while c.read_stdout_some(mut out)? > 0 {}
+        while (if how.limit < 0 { c.read_stdout_some(mut out)? } else { c.read_stdout_within(mut out, how.limit.to_u64() * 1_000_000)? }) > 0 {}
         0
     } catch { std.sys.IoError { kind, .. } => io_code(kind) }
     if read != 0 {
@@ -347,7 +347,7 @@ pub fn run_output(argv: Vec<str>, how: Spawn) -> (std.sys.Exit, std.bytes.Bytes)
         std.sys.IoChild.abort(move c)
         fail std.os.Errno { code: read }
     }
-    (wait_child(move c, -1)?, move out)
+    (wait_child(move c, how.limit)?, move out)
 }
 
 pub fn succeeded(e: std.sys.Exit) -> bool { e is .Code(0) }
@@ -421,11 +421,14 @@ pub fn pids_by_name(name: str) -> Vec<i32> needs { std.sys.Process, std.os.Libc 
     out
 }
 
+/// How many milliseconds the notification service gets. Without one, D-Bus can take over a minute to give up.
+pub const NOTIFY_LIMIT: i32 = 5000
+
 /// `notify-send -a bygones-cli ...`, waiting for it. Returns its trimmed stdout.
 pub fn notify(args: Vec<str>) -> str needs { std.sys.Process, std.os.Libc, Posix } fails { std.os.Errno, Stop } {
     let argv: Vec<str> = ["notify-send", "-a", "bygones-cli"]
     argv.append_cloned(args)
-    let (exit, out) = run_output(argv, Spawn {})?
+    let (exit, out) = run_output(argv, Spawn { limit: NOTIFY_LIMIT })?
     if !succeeded(exit) { fail Stop.Fail { msg: "notify-send failed: ${exit_text(exit)}" } }
     std.text.from_utf8_lossy(out).trim()
 }

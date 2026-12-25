@@ -222,8 +222,10 @@ fn launch(state: str, args: Vec<str>, target: str, ready: Option<i32>) needs { R
 /// Report a recorder that fails within its first second.
 fn watch(mut child: std.sys.IoChild, state: str, args: Vec<str>, request: Option<Request>, waiting: Option<i32>) needs { Rec } fails { std.os.Errno, Stop } {
     let ready = waiting
-    let id = notify(["-p", "Recording started", "Recording..."])?
-    write_file("$state/notifid.txt", id)?
+    // The recorder runs whether or not this can be shown
+    let shown: Option<str> = try notify(["-p", "Recording started", "Recording..."])
+    let id = shown ?? ""
+    if id != "" { write_file("$state/notifid.txt", id)? } else { std.os.unlink_quiet("$state/notifid.txt") }
     let end = std.sys.Clock.now() + 1_000_000_000
     while std.sys.Clock.now() < end {
         let pending = match request { .Some(r) => r.pending(), .None => false }
@@ -233,7 +235,7 @@ fn watch(mut child: std.sys.IoChild, state: str, args: Vec<str>, request: Option
         let exit = try { child.wait_within(left)? } catch { std.sys.IoError { kind, .. } => fail std.os.Errno { code: io_code(kind) } }
         if exit is .Some(e) {
             if !succeeded(e) {
-                close_notification(id)
+                if id != "" { close_notification(id) }
                 let code = match e { .Code(code) => "${code}", _ => exit_text(e) }
                 let what = "An error occurred attempting to start recorder. Command `${std.text.join(args, " ")}` failed with exit code $code"
                 let _ = notify(["Recording failed", what])?
@@ -249,7 +251,7 @@ fn close_notification(id: str) needs { Sys } {
     let _ = try run_status([
         "gdbus", "call", "--session", "--dest=org.freedesktop.Notifications", "--object-path=/org/freedesktop/Notifications",
         "--method=org.freedesktop.Notifications.CloseNotification", id.clone(),
-    ], Spawn { stdout: .Null })
+    ], Spawn { stdout: .Null, limit: NOTIFY_LIMIT })
 }
 
 fn recordings_dir(p: Paths) -> str needs { std.sys.Env } {
@@ -329,8 +331,8 @@ fn saved_identity(path: str) -> str needs { std.os.Libc } fails { std.os.Errno }
     "${identity(st)} ${c.sec}.${c.nsec}"
 }
 
-/// The next line of a child's output, `.None` at its end.
-fn child_line(mut child: std.sys.IoChild, mut buf: std.bytes.Bytes) -> Option<str> {
+/// The next line of a child's output, `.None` at its end or if none comes for `limit` milliseconds.
+fn child_line(mut child: std.sys.IoChild, mut buf: std.bytes.Bytes, limit: Option<i32>) -> Option<str> {
     while true {
         let b: [u8] = buf
         let end = b.find_byte(0, b.len(), '\n')
@@ -340,7 +342,8 @@ fn child_line(mut child: std.sys.IoChild, mut buf: std.bytes.Bytes) -> Option<st
             buf = std.bytes.Bytes.from_vec(rest)
             return .Some(line)
         }
-        if ((try child.read_stdout_some(mut buf)).ok() ?? 0) == 0 {
+        let more = match limit { .Some(ms) => try child.read_stdout_within(mut buf, ms.to_u64() * 1_000_000), .None => try child.read_stdout_some(mut buf) }
+        if (more.ok() ?? 0) == 0 {
             if buf.len() == 0 { return .None }
             let line = std.text.from_utf8_lossy(buf)
             buf.clear()
@@ -360,16 +363,16 @@ fn saved_notification(path: str) needs { Rec } fails { std.os.Errno, Stop } {
     ], Spawn { stdin: .Null, stdout: .Capture, stderr: .Null, detached: true })?
     // It prints the notification's ID first and the selected action later
     let buf = std.bytes.Bytes.new()
-    let id = child_line(mut shown, mut buf) ?? ""
+    let id = child_line(mut shown, mut buf, .Some(NOTIFY_LIMIT)) ?? ""
     let number: Option<u32> = try std.num.parse_u32(id)
     if number is .None {
-        let exit = try { std.sys.IoChild.wait(move shown)? } catch { std.sys.IoError { kind, .. } => fail std.os.Errno { code: io_code(kind) } }
+        let exit = try { wait_child(move shown, 1000)? } catch { _ => fail Stop.Fail { msg: "the recording is saved in $path, but notify-send doesn't answer" } }
         fail Stop.Fail { msg: "notify-send returned no notification ID (${exit_text(exit)})" }
     }
     // Return to the caller from here on, keeping the directory for relative paths. If that fails, wait
     // for the action in the foreground.
     let _ = try Posix.daemon(1, 0)
-    let action = child_line(mut shown, mut buf) ?? ""
+    let action = child_line(mut shown, mut buf, .None) ?? ""
     let_go(move shown)
     if action == "" || ((try saved_identity(path)).ok() ?? "") != saved { return }
     let open = Spawn { detached: true }
