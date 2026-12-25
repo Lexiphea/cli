@@ -418,6 +418,45 @@ TEST
 }
 check "record waits for file finalization and handles Watch after returning" record_stop
 
+# No notification service, or one that never answers. $1: missing, or stuck at the start or at the stop.
+record_silently() {
+    sandbox_run timeout -k 1 12 unshare --pid --fork --kill-child --mount-proc bash -eu -s -- "$CLI" "$1" <<'TEST'
+export HOME_="$TMPDIR/silent-$2" XDG_STATE_HOME="$TMPDIR/silent-$2/state" BYGONES_RECORDINGS_DIR="$TMPDIR/silent-$2/videos"
+state="$XDG_STATE_HOME/bygones/record"
+mkdir -p "$state" "$HOME_/bin"
+export PATH="$HOME_/bin:$PATH"
+if [[ $2 == missing ]]; then printf '#!/bin/sh\nexit 1\n'; else printf '#!/bin/sh\nexec sleep 60\n'; fi > "$HOME_/bin/notify-send"
+cat > "$HOME_/bin/gpu-screen-recorder" <<'SH'
+#!/bin/bash
+exec -a gpu-screen-recorder bash -c 'trap "echo complete > \"\$XDG_STATE_HOME/bygones/record/recording.mp4\"; exit 0" TERM
+    echo running > "$HOME_/running"; while :; do sleep 0.01; done'
+SH
+chmod +x "$HOME_"/bin/*
+if [[ $2 == stop ]]; then
+    gpu-screen-recorder &
+    until [[ -e $HOME_/running ]]; do sleep .01; done
+    if "$1" record 2> "$HOME_/err"; then exit 1; fi
+    grep -q 'the recording is saved in .*notify-send' "$HOME_/err"
+    [[ $(cat "$BYGONES_RECORDINGS_DIR"/*.mp4) == complete ]]
+else
+    echo 41 > "$state/notifid.txt"
+    "$1" record -r 320x240+0+0
+    # Another notification may have the old number by now
+    [[ ! -e $state/notifid.txt ]]
+    until [[ -e $HOME_/running ]]; do sleep .01; done
+    pkill -f '^gpu-screen-recorder'
+fi
+echo "$2"
+TEST
+}
+record_unnotified() {
+    reset_sandbox
+    for c in missing start stop; do record_silently $c > "$ROOT/silent-$c" & done
+    wait
+    [[ $(cat "$ROOT"/silent-{missing,start,stop}) == $'missing\nstart\nstop' ]]
+}
+check "record works without a notification service, and with a stuck one" record_unnotified
+
 echo
 echo "passed: $pass  failed: $fail"
 exit $((fail > 0))
