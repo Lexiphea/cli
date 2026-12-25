@@ -314,6 +314,44 @@ TEST
 }
 check "record reports launch errors and watches early failures after returning" record_start
 
+# With Videos on another filesystem, saving copies the file. A recording that starts meanwhile writes to the
+# usual place.
+record_overlap() {
+    reset_sandbox
+    sandbox_run timeout -k 1 20 unshare --pid --fork --kill-child --mount-proc bash -eu -s -- "$CLI" <<'TEST'
+export PATH="$TMPDIR:$PATH" BYGONES_RECORDINGS_DIR="$TMPDIR/videos"
+state="$XDG_STATE_HOME/bygones/record"
+mkdir -p "$state" "$BYGONES_RECORDINGS_DIR"
+mount -t tmpfs tmpfs "$BYGONES_RECORDINGS_DIR"
+printf '#!/bin/sh\necho 42\n' > "$TMPDIR/notify-send"
+chmod +x "$TMPDIR/notify-send"
+mkfifo "$TMPDIR/ready"
+truncate -s 300M "$state/recording.mp4"
+bash -c 'exec -a gpu-screen-recorder bash -c "$1"' _ '
+    trap "exit 0" TERM
+    echo ready > "$TMPDIR/ready"
+    while :; do sleep 0.01; done
+' &
+read -r _ < "$TMPDIR/ready"
+"$1" record &
+until [[ $(ls -A "$BYGONES_RECORDINGS_DIR") ]]; do :; done
+echo second > "$state/recording.mp4"
+wait $!
+files=("$BYGONES_RECORDINGS_DIR"/*.mp4)
+[[ $(stat -c %s "${files[0]}") == $((300 << 20)) && $(cat "$state/recording.mp4") == second ]]
+[[ $(ls "$state"/*.mp4) == "$state/recording.mp4" ]]
+# If the copy fails, the message says where the recording is
+mount -t tmpfs -o size=1M tmpfs "$BYGONES_RECORDINGS_DIR"
+truncate -s 9M "$state/recording.mp4"
+bash -c 'exec -a gpu-screen-recorder bash -c "$1"' _ 'trap "exit 0" TERM; echo ready > "$TMPDIR/ready"; while :; do sleep 0.01; done' &
+read -r _ < "$TMPDIR/ready"
+if "$1" record 2> "$TMPDIR/err"; then exit 1; fi
+kept=$(sed -n 's/.*No space left on device.*It is still at //p' "$TMPDIR/err")
+[[ $(stat -c %s "$kept") == $((9 << 20)) && ! $(ls -A "$BYGONES_RECORDINGS_DIR") ]]
+TEST
+}
+check "a recording that starts while the last one is copied loses neither" record_overlap
+
 # Block the notification action on a FIFO until the foreground command has exited.
 record_stop() {
     reset_sandbox

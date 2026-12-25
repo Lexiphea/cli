@@ -294,12 +294,18 @@ fn record_stop(p: Paths, clipboard: bool, state: str, pids: Vec<i32>) needs { Re
 
     let dir = recordings_dir(p)
     std.os.mkdir_all(dir)?
-    let path = recording_path(dir, local_timestamp()?)
+    let stamp = local_timestamp()?
+    let path = recording_path(dir, stamp)
     let recording = "$state/recording.mp4"
     try { std.os.rename(recording, path)? } catch {
         std.os.Errno { code } if code == std.os.EXDEV => {
-            let _ = try { std.sys.Fs.copy_file(recording, path)? } catch { std.sys.IoError { kind, .. } => fail std.os.Errno { code: io_code(kind) } }
-            std.os.unlink(recording)?
+            // Another recording can start during the copy, and would write to the same file
+            let held = recording_path(state, stamp)
+            std.os.rename(recording, held)?
+            let _ = try { std.sys.Fs.copy_file(held, path)? } catch {
+                std.sys.IoError { kind, .. } => fail Stop.Fail { msg: "cannot copy the recording to $dir: ${errno_text(io_code(kind))}. It is still at $held" }
+            }
+            std.os.unlink(held)?
         }
         e => fail e,
     }
