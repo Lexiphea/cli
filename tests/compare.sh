@@ -18,7 +18,7 @@ JOBS=${JOBS:-6}
 # Files in $SB/fake steer them.
 fakes() {
     # These are links to one shared shim, so replace rather than write through them
-    rm -f "$1"/{bygones-shell,systemctl,journalctl,slurp,gpu-screen-recorder,notify-send,gdbus,wl-copy,dbus-send,xdg-open}
+    rm -f "$1"/{bygones-shell,systemctl,journalctl,slurp,gpu-screen-recorder,notify-send,gdbus,dbus-send,xdg-open}
     cat > "$1/slurp" <<'SH'
 #!/bin/bash
 echo "slurp$(printf ' %q' "$@")" >> "$SHIM_LOG"
@@ -35,13 +35,13 @@ echo "notify-send$(printf ' %q' "$@")" >> "$SHIM_LOG"
 echo 42
 [[ $* != *--action* ]] || cat "$TMPDIR/../fake/action" 2> /dev/null
 SH
-    for c in gdbus wl-copy dbus-send xdg-open; do
-        printf '#!/bin/bash\necho "%s$(printf " %%q" "$@")" >> "$SHIM_LOG"\n[[ $# != 2 ]] || cat >> "$SHIM_LOG"\n' $c > "$1/$c"
+    for c in gdbus dbus-send xdg-open; do
+        printf '#!/bin/bash\necho "%s$(printf " %%q" "$@")" >> "$SHIM_LOG"\n' $c > "$1/$c"
     done
     for c in bygones-shell systemctl journalctl; do
         printf '#!/bin/bash\necho "%s$(printf " %%q" "$@")" >> "$SHIM_LOG"\necho "asked: $*"\nexit "$(cat "$TMPDIR/../fake/exit" 2> /dev/null || echo 0)"\n' $c > "$1/$c"
     done
-    chmod +x "$1"/{bygones-shell,systemctl,journalctl,slurp,gpu-screen-recorder,notify-send,gdbus,wl-copy,dbus-send,xdg-open}
+    chmod +x "$1"/{bygones-shell,systemctl,journalctl,slurp,gpu-screen-recorder,notify-send,gdbus,dbus-send,xdg-open}
 }
 if [[ -z ${SHARD:-} ]]; then
     ensure_template
@@ -219,7 +219,7 @@ rec_region() { mkdir "$SB/fake" && echo 300x200+10+20 > "$SB/fake/region"; }
 rec_args() { echo '{"record": {"extraArgs": ["-k", "hevc"]}}' > "$SB/config/bygones/cli.json"; }
 rec_bad_args() { echo '{"record": {"extraArgs": ["-k", 3]}}' > "$SB/config/bygones/cli.json"; }
 rec_bad_section() { echo '{"record": 3}' > "$SB/config/bygones/cli.json"; }
-for a in "" -s -r "-r 320x240+0+0" "-r nope" "-r 1x1+-5+-5" "-w 0x2a" "-W demo -s" "-W demo -r 1x1+0+0" -p "-p -c" "x" -w; do
+for a in "" -s -r "-r 320x240+0+0" "-r nope" "-r 1x1+-5+-5" "-w 0x2a" "-W demo -s" "-W demo -r 1x1+0+0" -p "-p -s" "x" -w; do
     # shellcheck disable=SC2086
     case_ "record $a" record $a
 done
@@ -244,7 +244,6 @@ watch_it() { act watch; }
 open_it() { act open; }
 delete_it() { act delete; }
 case_ "record, stop" record
-case_ "record -c, stop" record -c
 for s in watch_it open_it delete_it; do SETUP=$s case_ "record, stop and $s" record; done
 
 echo "total $pass $fail"

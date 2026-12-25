@@ -104,7 +104,6 @@ complete -c bygones -n "$seen record" -s 'r' -l 'region' -d 'Capture region'
 complete -c bygones -n "$seen record" -s 'w' -l 'window' -x -d 'Capture a window by address, even off screen'
 complete -c bygones -n "$seen record" -s 'W' -l 'workspace' -x -d 'Capture a workspace by name, even off screen'
 complete -c bygones -n "$seen record" -s 's' -l 'sound' -d 'Capture sound'
-complete -c bygones -n "$seen record" -s 'c' -l 'clipboard' -d 'Copy recording path to clipboard'
 
 # Wallpaper
 complete -c bygones -n "$seen wallpaper" -s 'p' -l 'print' -d 'Print one scheme per wallpaper' -F

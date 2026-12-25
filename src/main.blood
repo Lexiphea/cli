@@ -114,7 +114,7 @@ fn plan_shell(args: Vec<str>) -> Next needs { Rec } fails { Stop } {
 fn plan_record(c: Ctx, args: Vec<str>) -> Next needs { Rec } fails { Stop } {
     let o = parse_args(args.view_of()[1..], [
         Spec { short: 'r', long: "region", kind: .Opt },
-        value('w', "window"), value('W', "workspace"), flag('s', "sound"), flag('p', "pause"), flag('c', "clipboard"),
+        value('w', "window"), value('W', "workspace"), flag('s', "sound"), flag('p', "pause"),
     ], false)?
     run_record(c, o)?
     .Done
