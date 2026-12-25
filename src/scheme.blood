@@ -237,13 +237,31 @@ pub fn Ctx.lock(mut c: Ctx) needs { std.os.Libc } fails { Stop } {
     } catch { std.os.Errno { code } => fail Stop.Fail { msg: "cannot lock $path: ${errno_text(code)}" } }
 }
 
-/// Let the next command go on. The user's hooks run after this: they can take as long as they like, or
-/// change the scheme themselves.
-pub fn Ctx.unlock(c: Ctx) needs { std.os.Libc } {
+/// How many milliseconds a hook waits for those of an earlier command
+const HOOK_PATIENCE: i32 = 10000
+
+/// Let the next command go on, before this one runs the user's `hooks`, if it has any. They can take as long as
+/// they like. Hooks still take turns, but one that is stuck only holds up the next for a while. Their lock is
+/// on the state folder, and also held until the process exits.
+pub fn Ctx.unlock(c: Ctx, hooks: bool) needs { std.os.Libc } {
     if c.lock_fd < 0 { return }
-    let fd = std.os.from_raw(c.lock_fd)
-    let _ = try std.os.flock(fd, .Unlock)
+    let turn: i32 = if hooks { match move (try std.os.open(c.p.c_state, O_CLOEXEC, 0)) { .Ok(fd) => std.os.into_raw(move fd), .Err(_) => -1 } } else { -1 }
+    // Try before anyone else can get in between
+    let mine = turn < 0 || lock_raw(turn, .ExclusiveNonBlocking)
+    let _ = lock_raw(c.lock_fd, .Unlock)
+    for _ in 0..HOOK_PATIENCE / 10 {
+        if mine { break }
+        let _ = std.os.term_poll(-1, 0, 10)
+        mine = lock_raw(turn, .ExclusiveNonBlocking)
+    }
+}
+
+/// Lock a file that stays open.
+fn lock_raw(raw: i32, mode: std.os.FlockMode) -> bool needs { std.os.Libc } {
+    let fd = std.os.from_raw(raw)
+    let locked = try std.os.flock(fd, mode)
     let _ = std.os.into_raw(move fd)
+    locked is .Ok(_)
 }
 
 /// scheme.json, or the default scheme (saved) if it's missing or invalid.

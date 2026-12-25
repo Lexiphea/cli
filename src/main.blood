@@ -206,12 +206,12 @@ fn finish(c: Ctx, next: Next, mut out: Out) -> Option<str> needs { Rec } {
             .Done => {}
             .Apply { cfg } => {
                 apply_colours(c.p, cfg, c.cur, mut out)?
-                c.unlock()
+                c.unlock(cfg.has_hook("theme"))
                 theme_hook(cfg, c.cur)?
             }
             .ApplyWall { cfg, wall } => {
                 apply_colours(c.p, cfg, c.cur, mut out)?
-                c.unlock()
+                c.unlock(cfg.has_hook("theme") || cfg.has_hook("wallpaper"))
                 theme_hook(cfg, c.cur)?
                 wall_hook(c, cfg, wall, mut out)?
             }

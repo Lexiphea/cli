@@ -305,6 +305,17 @@ hyprland "$1" & c=$!
 wait $a && echo hook; wait $b && echo dconf; wait $c && echo hyprland
 TEST
 }
+# Hooks take turns, in the order of the changes they are for
+hooks_in_turn() {
+    reset_sandbox
+    echo '{"theme": {"enableTerm": false, "enableChromium": false, "postHook": "echo start $SCHEME_FLAVOUR >> $TMPDIR/hooks; sleep .3; echo end $SCHEME_FLAVOUR >> $TMPDIR/hooks"}}' > "$SB/config/bygones/cli.json"
+    sandbox_run "$CLI" scheme set -n gruvbox -f hard &
+    until [[ -e $SB/tmp/hooks ]]; do sleep .01; done
+    sandbox_run "$CLI" scheme set -f soft &
+    wait
+    [[ $(cat "$SB/tmp/hooks") == $'start hard\nend hard\nstart soft\nend soft' ]]
+}
+check "the hooks of two quick changes don't overlap" hooks_in_turn
 check "a stuck hook, dconf or Hyprland doesn't hold up the next scheme change" \
     eval '[[ $(stuck_tools) == $'"'"'hook\ndconf\nhyprland'"'"' ]]'
 

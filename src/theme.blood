@@ -49,6 +49,8 @@ fn Config.post_hook(c: Config, section: str) -> Option<str> fails { Stop } {
     .None
 }
 
+pub fn Config.has_hook(c: Config, section: str) -> bool { (try c.post_hook(section)) is .Ok(.Some(_)) }
+
 fn capitalize(s: str) -> str {
     if s.is_empty() { return "" }
     let first = std.text.decode_char(s, 0).len
