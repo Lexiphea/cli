@@ -1145,7 +1145,7 @@ fn read_markers(data: [u8]) -> Option<Jpeg> {
         } else if code == 0xda {
             if size < 6 { return .None }
             let n = data[from].to_u64()
-            if j.w == 0 || n == 0 || n > j.parts.len() || size != 6 + n * 2 || j.scans.len() >= 16 { return .None }
+            if j.w == 0 || n == 0 || n > j.parts.len() || size != 6 + n * 2 || j.scans.len() >= 64 { return .None }
             let p = Part { count: n, dc: [0; 4], ac: [0; 4], from: data[end - 3].to_u64(), to: data[end - 2].to_u64(), high: data[end - 1].to_u64() >> 4, low: data[end - 1].to_u64() & 15, start: end, end: 0, restarts: [] }
             let c: u64 = 0
             // All components in order, or a single one
@@ -1179,6 +1179,10 @@ fn read_markers(data: [u8]) -> Option<Jpeg> {
         } else if code != 0xfe && (code < 0xe0 || code > 0xef) { return .None }
     } else { return .None }
     if begun == 0 || begun != (1u64 << j.parts.len()) - 1 { return .None }
+    // The package also limits the work: sixteen times each coefficient is always within that
+    let work: u64 = 0
+    for p in j.scans { work += p.to + 1 - p.from }
+    if work > 16 * 64 { return .None }
     // Colours other than YCbCr
     if j.parts.len() == 3 {
         let named = adobe is .None && j.parts[0][0] == 'R' && j.parts[1][0] == 'G' && j.parts[2][0] == 'B'
