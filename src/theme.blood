@@ -268,7 +268,8 @@ fn apply_chromium(l: Look, mut said: Vec<Said>) needs { Work } fails { std.os.Er
             continue
         }
         let _ = run_input(["sudo", "-n", "tee", "$dir/bygones.json"], policy, quiet)?
-        let _ = run_status([cmd.clone(), "--refresh-platform-policy", "--no-startup-window"], quiet)?
+        // Not waited on: if no browser is running, this starts one, and it can take seconds to exit
+        run_detached([cmd.clone(), "--refresh-platform-policy", "--no-startup-window"], Spawn { detached: true, ..quiet.clone() })?
     }
 }
 
