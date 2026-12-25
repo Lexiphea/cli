@@ -94,15 +94,15 @@ complete -c bygones -n "$seen scheme && $seen get" -s 'v' -l 'variant' -d 'Get s
 
 complete -c bygones -n "$seen scheme && $seen set" -l 'notify' -d 'Send a notification on error'
 complete -c bygones -n "$seen scheme && $seen set" -s 'r' -l 'random' -d 'Switch to a random scheme'
-complete -c bygones -n "$seen scheme && $seen set" -s 'n' -l 'name' -d 'Set scheme name' -a '(bygones scheme list -n)' -r
-complete -c bygones -n "$seen scheme && $seen set" -s 'f' -l 'flavour' -d 'Set scheme flavour' -a '(bygones scheme list -f)' -r
-complete -c bygones -n "$seen scheme && $seen set" -s 'm' -l 'mode' -d 'Set scheme mode' -a '(bygones scheme list -m)' -r
-complete -c bygones -n "$seen scheme && $seen set" -s 'v' -l 'variant' -d 'Set scheme variant' -a '(bygones scheme list -v)' -r
+complete -c bygones -n "$seen scheme && $seen set" -s 'n' -l 'name' -d 'Set scheme name' -a '(bygones scheme list -n)' -x
+complete -c bygones -n "$seen scheme && $seen set" -s 'f' -l 'flavour' -d 'Set scheme flavour' -a '(bygones scheme list -f)' -x
+complete -c bygones -n "$seen scheme && $seen set" -s 'm' -l 'mode' -d 'Set scheme mode' -a '(bygones scheme list -m)' -x
+complete -c bygones -n "$seen scheme && $seen set" -s 'v' -l 'variant' -d 'Set scheme variant' -a '(bygones scheme list -v)' -x
 
 # Record
 complete -c bygones -n "$seen record" -s 'r' -l 'region' -d 'Capture region'
-complete -c bygones -n "$seen record" -s 'w' -l 'window' -r -d 'Capture a window by address, even off screen'
-complete -c bygones -n "$seen record" -s 'W' -l 'workspace' -r -d 'Capture a workspace by name, even off screen'
+complete -c bygones -n "$seen record" -s 'w' -l 'window' -x -d 'Capture a window by address, even off screen'
+complete -c bygones -n "$seen record" -s 'W' -l 'workspace' -x -d 'Capture a workspace by name, even off screen'
 complete -c bygones -n "$seen record" -s 's' -l 'sound' -d 'Capture sound'
 complete -c bygones -n "$seen record" -s 'c' -l 'clipboard' -d 'Copy recording path to clipboard'
 
@@ -112,5 +112,5 @@ complete -c bygones -n "$seen wallpaper && $seen -p --print" -F
 complete -c bygones -n "$seen wallpaper" -s 'r' -l 'random' -d 'Switch to a random wallpaper' -rF
 complete -c bygones -n "$seen wallpaper" -s 'f' -l 'file' -d 'The file to switch to' -rF
 complete -c bygones -n "$seen wallpaper" -s 'n' -l 'no-filter' -d 'Do not filter by size'
-complete -c bygones -n "$seen wallpaper" -s 't' -l 'threshold' -d 'The threshold to filter by' -r
+complete -c bygones -n "$seen wallpaper" -s 't' -l 'threshold' -d 'The threshold to filter by' -x
 complete -c bygones -n "$seen wallpaper" -s 'N' -l 'no-smart' -d 'Disable smart mode switching'
