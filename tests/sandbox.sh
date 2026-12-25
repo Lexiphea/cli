@@ -61,15 +61,16 @@ reset_sandbox() {
     : > "$LOG"
 }
 
-# Point the current wallpaper at $1 (path.txt, current link, thumbnail link), the way set_wallpaper leaves them.
-# $2 is the tree to write into (default: the live sandbox); link targets always use the live sandbox path.
+# Point the current wallpaper at $1 (path.txt, current link, thumbnail copy), the way set_wall leaves them.
+# Its thumbnail must be cached. $2 is the tree to use (default: the live sandbox).
 set_current_wall() {
-    local wall=$1 dir=${2:-$SB}/state/bygones/wallpaper hash
+    local wall=$1 tree=${2:-$SB} dir hash
+    dir=$tree/state/bygones/wallpaper
     hash=$(sha256sum < "$wall" | cut -d' ' -f1)
     mkdir -p "$dir"
     printf '%s' "$wall" > "$dir/path.txt"
     ln -sfn "$wall" "$dir/current"
-    ln -sfn "$ROOT/sb/cache/bygones/wallpapers/$hash/thumbnail.jpg" "$dir/thumbnail.jpg"
+    cp --remove-destination "$tree/cache/bygones/wallpapers/$hash/thumbnail.jpg" "$dir/thumbnail.jpg"
 }
 
 build_template() {
@@ -78,13 +79,13 @@ build_template() {
     mkdir -p "$ROOT"
     write_shims
     SB=$TPL # build in place
-    mkdir -p "$SB"/{config/bygones/templates,data,state/bygones,cache/bygones,videos,tmp,pts,media}
+    mkdir -p "$SB"/{config/bygones/templates,data,state/bygones/scheme,cache/bygones,videos,tmp,pts,media}
     mkdir -p "$SB/home/.icons/Papirus" # makes papirus colour sync run, through the sudo shim
     touch "$SB/pts/0" "$SB/pts/1" "$SB/pts/ptmx"
 
     cp "$REAL_HOME/.config/bygones/cli.json" "$SB/config/bygones/cli.json"
     cp -a "$REAL_HOME/.cache/bygones/wallpapers" "$REAL_HOME/.cache/bygones/schemes" "$SB/cache/bygones/"
-    cp "$REAL_HOME/.local/state/bygones/scheme.json" "$SB/state/bygones/scheme.json"
+    cp "$REAL_HOME/.local/state/bygones/scheme/scheme.json" "$SB/state/bygones/scheme/scheme.json"
 
     # User template exercising the dynamic {{ colour.format }} and {{ mode }} syntax, plus edge cases
     cat > "$SB/config/bygones/templates/test.conf" << 'EOF'
@@ -142,8 +143,8 @@ EOF
     mv "$keep_cfg.real" "$keep_cfg"
 
     # Back to a clean starting state: real scheme, current wallpaper, no generated theme files
-    cp "$REAL_HOME/.local/state/bygones/scheme.json" "$SB/state/bygones/scheme.json"
-    rm -rf "$SB/state/bygones/sequences.txt" "$SB/config/hypr" "$SB/config/spicetify" "$SB/config/btop" \
+    cp "$REAL_HOME/.local/state/bygones/scheme/scheme.json" "$SB/state/bygones/scheme/scheme.json"
+    rm -rf "$SB/state/bygones/scheme/sequences.txt" "$SB/config/hypr" "$SB/config/spicetify" "$SB/config/btop" \
         "$SB/config/cava" "$SB/data/PandoraLauncher" "$SB/data/warp-terminal" "$SB/config/nvtop" \
         "$SB/config/htop" "$SB/config/fuzzel" "$SB/state/bygones/theme"
     rm -f "$SB/config/zed/themes/bygones.json"

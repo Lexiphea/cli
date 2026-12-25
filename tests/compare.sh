@@ -115,8 +115,8 @@ blocked() { rm -rf "$SB/config/$1" && touch "$SB/config/$1"; }
 block_btop() { blocked btop; }
 block_fuzzel() { blocked fuzzel; }
 block_zed() { blocked zed; }
-no_scheme() { rm "$SB/state/bygones/scheme.json"; }
-bad_scheme() { echo '{"name": 3}' > "$SB/state/bygones/scheme.json"; }
+no_scheme() { rm "$SB/state/bygones/scheme/scheme.json"; }
+bad_scheme() { echo '{"name": 3}' > "$SB/state/bygones/scheme/scheme.json"; }
 no_thumb() { rm "$SB/state/bygones/wallpaper/thumbnail.jpg"; }
 # With one of the pair current, only the other can be picked
 on_pair() { printf %s "$SB/walls/pair/current.jpg" > "$SB/state/bygones/wallpaper/path.txt"; }

@@ -580,10 +580,14 @@ pub fn set_wall(mut c: Ctx, file: str, no_smart: bool, move cached: Option<Cache
     let .Some(wall) = canonical(file) else { fail Stop.Fail { msg: "\"$file\" is not a valid image or video" } }
     let st = check_wall(wall)?
     let found = match move cached { .Some(x) => x, .None => cached_wall(c.p.c_cache, wall, st, .None)? }
+    let jpg = try { read_bytes(found.thumb.path)? } catch {
+        std.os.Errno { code } => fail Stop.Fail { msg: "cannot read ${found.thumb.path}: ${errno_text(code)}" }
+    }
     let dir = "${c.p.c_state}/wallpaper"
     c.effects.push(.Text { path: "$dir/path.txt", text: wall.clone() })
     c.effects.push(.Link { link: "$dir/current", target: wall.clone() })
-    c.effects.push(.Link { link: "$dir/thumbnail.jpg", target: found.thumb.path.clone() })
+    // A copy, so that dynamic schemes still work after the cache is cleared
+    c.effects.push(.Write { path: "$dir/thumbnail.jpg", text: jpg })
     c.thumb = found.thumb.clone()
     c.load_scheme()?
     if c.cur.name == "dynamic" && !no_smart {

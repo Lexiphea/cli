@@ -156,8 +156,9 @@ fn targets(l: Look) -> Vec<Target> {
 
 fn apply_terms(l: Look) needs { Work } fails { std.os.Errno } {
     let seq = gen_sequences(l.c)
-    std.os.mkdir_all(l.p.c_state)?
-    write_file("${l.p.c_state}/sequences.txt", seq)?
+    let dir = "${l.p.c_state}/scheme"
+    std.os.mkdir_all(dir)?
+    write_file("$dir/sequences.txt", seq)?
     for e in std.os.list_dir("/dev/pts")? {
         if !all_digits(e.name) { continue }
         // Busy, closed or inaccessible terminals are skipped
@@ -187,7 +188,7 @@ fn apply_gtk(l: Look) needs { Work } fails { std.os.Errno, Stop } {
     let icon = l.icon ?? "Papirus-${capitalize(l.mode)}"
     let input = "[/]\ngtk-theme='adw-gtk3-dark'\ncolor-scheme='prefer-${l.mode}'\nicon-theme='$icon'\n"
     // Most runs only change colours, so skip dconf when the settings are the ones it last loaded
-    let last = "${l.p.c_state}/dconf.txt"
+    let last = "${l.p.c_state}/scheme/dconf.txt"
     if (read_opt(last) ?? "") != input {
         if succeeded(run_input(["dconf", "load", "/org/gnome/desktop/interface/"], input, Spawn {})?) { atomic_write(last, input)? }
     }
@@ -206,7 +207,7 @@ fn sync_papirus(l: Look, hex: str) needs { Work } fails { std.os.Errno, Stop } {
     let b = py_int16(char_slice(hex, 4, 6))
     if r is .Some(r) && g is .Some(g) && b is .Some(b) {
         let colour = papirus_colour(r, g, b)
-        let last = "${l.p.c_state}/papirus.txt"
+        let last = "${l.p.c_state}/scheme/papirus.txt"
         if (read_opt(last) ?? "") == colour || !has_papirus(l) { return }
         let how = Spawn { stdout: .Null, stderr: .Null, detached: true }
         if (try run_detached(["sudo", "-n", "papirus-folders", "-C", colour.clone(), "-u"], how)) is .Ok(_) { atomic_write(last, colour)? }
