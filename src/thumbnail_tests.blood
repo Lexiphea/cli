@@ -41,10 +41,16 @@ fn padded_png(n: u64) -> Vec<u8> {
     let z: Vec<u8> = [0x78, 1]
     for _ in 0..n { z.push_bytes([0, 0, 0, 255, 255]) }
     z.push_bytes([1, 2, 0, 253, 255, 0, 128, 0, 130, 0, 129])
-    let head: Vec<u8> = [0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]
+    png_file([("IHDR", grey()), ("IDAT", z), ("IEND", [])])
+}
+
+/// The header of a grey pixel.
+fn grey() -> Vec<u8> { [0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0] }
+
+fn png_file(chunks: [(str, Vec<u8>)]) -> Vec<u8> {
     let file = std.bytes.Bytes.new()
     file.push_bytes(b"\x89PNG\r\n\x1a\n")
-    for (name, body) in [("IHDR", head), ("IDAT", z), ("IEND", [])] {
+    for (name, body) in chunks {
         file.push_u32_be(body.len().to_u32())
         let from = file.len()
         file.push_str(name)
@@ -52,6 +58,72 @@ fn padded_png(n: u64) -> Vec<u8> {
         file.push_u32_be(std.hash.crc32(file.view_range(from, file.len())))
     }
     file.view_of().to_vec()
+}
+
+/// The size of a PNG from its start is the package's from all of it, or is left to the package.
+fn starts_right(file: [u8], from_start: bool) -> bool {
+    let whole = image.probe(file, WALL_CAPS)
+    for most in [4096u64, 65536] {
+        let start = file[..std.num.min(file.len(), most)].to_vec()
+        let got = probe_start(mut start, file.len())
+        if got is .Some(_) && got != whole { return false }
+        if most == 65536 && got is .Some(_) != from_start { return false }
+    }
+    whole is .Some(_) || !from_start
+}
+
+test "a PNG's size needs only its start" {
+    let z: Vec<u8> = Vec.filled(100000, 7)
+    let indexed: Vec<u8> = [0, 0, 0, 9, 0, 0, 0, 5, 8, 3, 0, 0, 0]
+    let file = png_file([("IHDR", grey()), ("tEXt", [1, 2, 3]), ("IDAT", z.clone()), ("IEND", [])])
+    let idat: u64 = 33 + 15
+    let end = idat + 12 + z.len()
+    assert starts_right(file, true)
+    assert starts_right(file[..end], true)
+    // Cut short, anywhere
+    for n in [0u64, 3, 4, 20, 32, 33, 40, idat, idat + 4, idat + 8, idat + 11, idat + 12, 4096, 65536, 65537, end - 1] {
+        assert starts_right(file[..n], false)
+    }
+    // Any one byte of the headers damaged
+    for i in 0..idat + 12 {
+        for bit in 0..8u64 {
+            let bad = file.clone()
+            bad[i] ^= (1u64 << bit).to_u8()
+            assert starts_right(bad, image.probe(bad, WALL_CAPS) is .Some(_))
+        }
+    }
+    // The package refuses a chunk of 2 GiB, however big the file
+    let huge = file[..4096].to_vec()
+    huge[idat] = 0x80
+    assert probe_start(mut huge, 1 << 40) is .None
+    // The first IDAT's checksum isn't looked at
+    let bad = file.clone()
+    bad[end - 1] ^= 1
+    assert starts_right(bad, true)
+    assert starts_right(png_file([("IHDR", grey()), ("IDAT", []), ("IDAT", z.clone())]), true)
+    assert starts_right(png_file([("IHDR", grey()), ("IEND", []), ("IDAT", z.clone())]), false)
+    assert starts_right(png_file([("IHDR", grey()), ("ABCD", []), ("IDAT", z.clone())]), false)
+    assert starts_right(png_file([("IHDR", indexed.clone()), ("IDAT", z.clone())]), false)
+    let palette = png_file([("IHDR", indexed.clone()), ("PLTE", [1, 2, 3]), ("tRNS", [4]), ("IDAT", z.clone())])
+    assert starts_right(palette, true)
+    for i in [33u64 + 8, 33 + 11, 48 + 8, 48 + 9] {
+        let bad = palette.clone()
+        bad[i] ^= 1
+        assert starts_right(bad, false)
+    }
+    // The IDAT's header right before, across and after the end of what is read
+    for most in [4096u64, 65536] {
+        for n in most - 70..most - 30 {
+            assert starts_right(png_file([("IHDR", grey()), ("iCCP", Vec.filled(n, 0)), ("IDAT", z.clone())]), 33 + 12 + n + 12 <= 65536)
+        }
+    }
+    // The package allows only so many chunks
+    for n in [4095u64, 4096] {
+        let chunks: Vec<(str, Vec<u8>)> = [("IHDR", grey())]
+        for _ in 0..n { chunks.push(("tEXt", [])) }
+        chunks.push(("IDAT", z.clone()))
+        assert starts_right(png_file(chunks), n == 4095)
+    }
 }
 
 test "other files are left to the package" {
