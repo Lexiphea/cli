@@ -176,6 +176,39 @@ run wallpaper -r "$small" -t 0
 check "lower threshold accepts the same MP4" \
     eval 'exit_is 0 && [[ -s $memo && $(cat "$state/wallpaper/path.txt") == "$small/test.mp4" ]] && consistent'
 
+# A TIFF that is too small is skipped by its header, whichever way it is turned. Others are up to ffmpeg.
+reset_sandbox
+mkdir "$SB/walls/tiff"
+ffmpeg -v error -f lavfi -i testsrc2=s=1500x700 -frames:v 1 "$SB/walls/tiff/small.tif"
+run wallpaper -r "$SB/walls/tiff" -t 0.8
+small=$(cat "$ROOT/exit") tried=$(grep -c ^ffmpeg "$LOG")
+run wallpaper -r "$SB/walls/tiff" -t 0.2
+check "undersized TIFF skipped without decoding" \
+    eval '[[ $small == 1 && $tried == 0 ]] && exit_is 0 && grep -q ^ffmpeg "$LOG"'
+
+# Some filesystems can't map files. A seccomp filter answers ENODEV like them, for any map of a file.
+unmappable() {
+    sandbox_run python3 -I - "$CLI" "$@" << 'PY'
+import ctypes, os, struct, sys
+op = lambda code, jt, jf, k: struct.pack("HBBI", code, jt, jf, k)
+code = b"".join([op(0x20, 0, 0, 0), op(0x15, 0, 3, 9), op(0x20, 0, 0, 48), op(0x15, 1, 0, 0xffffffff), op(6, 0, 0, 0x50000 | 19), op(6, 0, 0, 0x7fff0000)])
+buf = ctypes.create_string_buffer(code)
+prog = struct.pack("HxxxxxxQ", len(code) // 8, ctypes.addressof(buf))
+libc = ctypes.CDLL(None)
+if libc.prctl(38, 1, 0, 0, 0) or libc.prctl(22, 2, prog): sys.exit("no seccomp")
+os.execv(sys.argv[1], sys.argv[1:])
+PY
+}
+if [[ $(uname -m) == x86_64 ]]; then
+    reset_sandbox
+    mkdir "$SB/walls/webp"
+    ffmpeg -v error -i "$SB/walls/pair/current.jpg" -c:v libwebp -quality 100 "$SB/walls/webp/big.webp"
+    run wallpaper -p "$SB/walls/webp/big.webp"
+    unmappable wallpaper -r "$SB/walls/webp" -t 0.2 2> "$ROOT/stderr"
+    check "wallpaper -r reads a file that can't be mapped" \
+        eval '[[ $(cat "$state/wallpaper/path.txt") == */big.webp ]]'
+fi
+
 reset_sandbox
 video=$SB/walls/video/vortex.mp4
 vc=$(wall_cache "$video")
