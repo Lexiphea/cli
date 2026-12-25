@@ -29,13 +29,13 @@ stdout_has() { grep -q -- "$1" "$ROOT/stdout"; }
 wall_cache() { echo "$SB/cache/bygones/wallpapers/$(sha256sum < "$1" | cut -d' ' -f1)"; }
 # scheme.json and the Hyprland theme carry the same colours
 consistent() {
-    python3 -I - "$state/scheme.json" "$SB/config/hypr/scheme/current.lua" << 'PY'
+    python3 -I - "$state/scheme/scheme.json" "$SB/config/hypr/scheme/current.lua" << 'PY'
 import json, re, sys
 bg = json.load(open(sys.argv[1]))["colours"]["background"]
 sys.exit(re.search(r'background = "(\w+)"', open(sys.argv[2]).read()).group(1) != bg)
 PY
 }
-scheme_is() { [[ $(python3 -I -c 'import json, sys; s = json.load(open(sys.argv[1])); print(s["name"], s["variant"])' "$state/scheme.json") == "$1" ]]; }
+scheme_is() { [[ $(python3 -I -c 'import json, sys; s = json.load(open(sys.argv[1])); print(s["name"], s["variant"])' "$state/scheme/scheme.json") == "$1" ]]; }
 
 reset_sandbox
 run wallpaper -f "$SB/media/fresh.png"
@@ -46,6 +46,21 @@ run wallpaper -f "$SB/media/fresh.png"
 check "warm wallpaper -f" eval 'exit_is 0 && consistent'
 
 reset_sandbox
+run scheme set -n dynamic
+old=$(wall_cache "$WALLS/b-139.jpg")/thumbnail.jpg
+ln -sf "$old" "$state/wallpaper/thumbnail.jpg"
+cp "$old" "$ROOT/old-thumbnail"
+run wallpaper -f "$SB/media/fresh.png"
+check "the thumbnail is a copy of the cached one, and replaces a link without writing through it" \
+    eval 'exit_is 0 && [[ ! -L $state/wallpaper/thumbnail.jpg ]] && cmp -s "$state/wallpaper/thumbnail.jpg" "$c/thumbnail.jpg" && cmp -s "$old" "$ROOT/old-thumbnail"'
+rm -rf "$SB/cache/bygones"
+mode=light
+if grep -q '"mode": "light"' "$state/scheme/scheme.json"; then mode=dark; fi
+run scheme set -m "$mode"
+check "a dynamic scheme's mode still changes after the cache is cleared" \
+    eval 'exit_is 0 && grep -q "\"name\": \"dynamic\".*\"mode\": \"$mode\"" "$state/scheme/scheme.json" && consistent'
+
+reset_sandbox
 run scheme set -v expressive
 check "uncached variant: colours generated, then applied" eval 'exit_is 0 && scheme_is "dynamic expressive" && consistent'
 
@@ -54,7 +69,7 @@ run wallpaper -p "$SB/media/anim.gif"
 check "wallpaper -p on a GIF prints a scheme" eval 'exit_is 0 && stdout_has "\"colours\""'
 
 reset_sandbox
-cp "$state/scheme.json" "$ROOT/original-scheme"
+cp "$state/scheme/scheme.json" "$ROOT/original-scheme"
 cp "$state/wallpaper/path.txt" "$ROOT/original-wall"
 cp "$SB/media/fresh.png" "$SB/media/with space.png"
 previews=("$SB/media/with space.png" "$SB/media/anim.gif" "$SB/media/tiny.png" "$SB/media/anim.gif")
@@ -73,7 +88,7 @@ for flag in smart no-smart; do
         eval '[[ $(wc -l < "$ROOT/batch") == 4 ]] && cmp -s "$ROOT/singles" "$ROOT/batch"'
 done
 check "batch preview leaves scheme and wallpaper unchanged" \
-    eval 'cmp -s "$state/scheme.json" "$ROOT/original-scheme" && cmp -s "$state/wallpaper/path.txt" "$ROOT/original-wall"'
+    eval 'cmp -s "$state/scheme/scheme.json" "$ROOT/original-scheme" && cmp -s "$state/wallpaper/path.txt" "$ROOT/original-wall"'
 run wallpaper -p "${previews[0]}"
 cp "$ROOT/stdout" "$ROOT/first"
 run wallpaper -p "${previews[0]}" "$SB/media/missing.png" "${previews[1]}" "$SB/media/also-missing.png"

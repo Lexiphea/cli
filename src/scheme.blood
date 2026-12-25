@@ -83,7 +83,7 @@ pub struct Ctx {
     /// Valid once `load_scheme` ran
     pub cur: Scheme
     pub loaded: bool
-    /// The thumbnail dynamic colours come from: the current one, or the one about to be linked
+    /// The thumbnail dynamic colours come from: the current one, or the one about to replace it
     pub thumb: Thumbnail
     pub effects: Vec<Effect>
 }
@@ -219,11 +219,12 @@ pub fn Ctx.new(move p: Paths) -> Ctx {
 /// reads and the themes it writes always match. Call before reading any state. The lock is held until
 /// the process exits.
 pub fn Ctx.lock(c: Ctx) needs { std.os.Libc } fails { Stop } {
-    let path = "${c.p.c_state}/theme.lock"
+    let dir = "${c.p.c_state}/scheme"
+    let path = "$dir/theme.lock"
     try {
         let fd = try { std.os.open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0o666)? } catch {
             std.os.Errno { code } if code == std.os.ENOENT => {
-                std.os.mkdir_all(c.p.c_state)?
+                std.os.mkdir_all(dir)?
                 std.os.open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0o666)?
             }
             e => fail e,
@@ -238,7 +239,7 @@ pub fn Ctx.lock(c: Ctx) needs { std.os.Libc } fails { Stop } {
 pub fn Ctx.load_scheme(mut c: Ctx) needs { std.os.Libc } fails { Stop } {
     if c.loaded { return }
     let text = std.bytes.Bytes.new()
-    let _ = try std.os.read_file("${c.p.c_state}/scheme.json", mut text)
+    let _ = try std.os.read_file("${c.p.c_state}/scheme/scheme.json", mut text)
     if move parse_scheme(text) is .Some(s) {
         c.cur = s
     } else {
@@ -281,7 +282,7 @@ fn Ctx.notify(mut c: Ctx, title: str, body: str) {
 }
 
 fn Ctx.save(mut c: Ctx) {
-    c.effects.push(.Write { path: "${c.p.c_state}/scheme.json", text: c.cur.to_json() })
+    c.effects.push(.Write { path: "${c.p.c_state}/scheme/scheme.json", text: c.cur.to_json() })
 }
 
 /// Recompute the current scheme's colours and save it.
