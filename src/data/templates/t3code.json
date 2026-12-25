@@ -43,5 +43,6 @@
     "sidebarBorder": "{{ $outlineVariant }}",
     "terminalForeground": "{{ $onSurface }}",
     "terminalCursor": "{{ $secondary }}"
-  }
+  },
+  "css": ":root { --info: {{ $primary }} !important; --info-foreground: {{ $primary }} !important; }"
 }
