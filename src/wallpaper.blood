@@ -389,7 +389,7 @@ fn finish_frame(move child: std.sys.IoChild, leave: bool) -> Frame needs { Work 
             std.sys.IoChild.abort(move child)
         }
     } else {
-        if !succeeded(wait_child(move child)?) { fail Stop.Fail { msg: "ffmpeg failed" } }
+        if !succeeded(wait_child(move child, -1)?) { fail Stop.Fail { msg: "ffmpeg failed" } }
         ppm.take(mut held)
         if ppm.w == 0 { fail Stop.Fail { msg: "expected P6 PPM from ffmpeg" } }
         if !ppm.whole() { fail Stop.Fail { msg: "truncated PPM payload" } }

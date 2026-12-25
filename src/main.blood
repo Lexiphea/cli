@@ -204,9 +204,15 @@ fn finish(c: Ctx, next: Next, mut out: Out) -> Option<str> needs { Rec } {
     try {
         match next {
             .Done => {}
-            .Apply { cfg } => apply_colours(c.p, cfg, c.cur, mut out)?,
+            .Apply { cfg } => {
+                apply_colours(c.p, cfg, c.cur, mut out)?
+                c.unlock()
+                theme_hook(cfg, c.cur)?
+            }
             .ApplyWall { cfg, wall } => {
                 apply_colours(c.p, cfg, c.cur, mut out)?
+                c.unlock()
+                theme_hook(cfg, c.cur)?
                 wall_hook(c, cfg, wall, mut out)?
             }
         }

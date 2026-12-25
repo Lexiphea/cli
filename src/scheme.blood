@@ -86,6 +86,8 @@ pub struct Ctx {
     /// The thumbnail dynamic colours come from: the current one, or the one about to replace it
     pub thumb: Thumbnail
     pub effects: Vec<Effect>
+    /// The theme lock, once `lock` has it
+    pub lock_fd: i32 = -1
 }
 
 /// The next line of `text` from `at`, split as `str.splitlines()` does. Moves `at` past the line's end.
@@ -217,8 +219,8 @@ pub fn Ctx.new(move p: Paths) -> Ctx {
 
 /// Wait for any other command changing the scheme or wallpaper to finish, so that the state this one
 /// reads and the themes it writes always match. Call before reading any state. The lock is held until
-/// the process exits.
-pub fn Ctx.lock(c: Ctx) needs { std.os.Libc } fails { Stop } {
+/// `unlock`, or until the process exits.
+pub fn Ctx.lock(mut c: Ctx) needs { std.os.Libc } fails { Stop } {
     let dir = "${c.p.c_state}/scheme"
     let path = "$dir/theme.lock"
     try {
@@ -230,9 +232,18 @@ pub fn Ctx.lock(c: Ctx) needs { std.os.Libc } fails { Stop } {
             e => fail e,
         }
         let locked = try std.os.flock(fd, .Exclusive)
-        let _ = std.os.into_raw(move fd)
+        c.lock_fd = std.os.into_raw(move fd)
         locked?
     } catch { std.os.Errno { code } => fail Stop.Fail { msg: "cannot lock $path: ${errno_text(code)}" } }
+}
+
+/// Let the next command go on. The user's hooks run after this: they can take as long as they like, or
+/// change the scheme themselves.
+pub fn Ctx.unlock(c: Ctx) needs { std.os.Libc } {
+    if c.lock_fd < 0 { return }
+    let fd = std.os.from_raw(c.lock_fd)
+    let _ = try std.os.flock(fd, .Unlock)
+    let _ = std.os.into_raw(move fd)
 }
 
 /// scheme.json, or the default scheme (saved) if it's missing or invalid.
