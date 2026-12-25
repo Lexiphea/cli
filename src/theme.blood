@@ -255,6 +255,11 @@ fn apply_qt(l: Look) needs { Work } fails { std.os.Errno } {
     atomic_write("${l.p.config}/qtengine/config.json", config)?
 }
 
+/// Make the browser $2 read its policy in $1 again, one at a time. Of any others that come meanwhile, only one
+/// waits, as it will find the newest policy. It holds the policy file until it starts, and then the folder while
+/// the browser runs, but for 2 seconds at most: that can be stuck, or have become the user's browser by then.
+const REFRESH: str = "if [ -r \"$$1/bygones.json\" ] && [ -r \"$$1\" ] && command -v flock; then exec 8< \"$$1/bygones.json\" 9< \"$$1\"; flock -n 8 || exit 0; flock 9; exec 8<&-; fi; p=$$(\"$$2\" --refresh-platform-policy --no-startup-window > /dev/null 9<&- & echo $$!); i=0; while [ $$i -lt 40 ] && kill -0 $$p; do sleep .05; i=$$((i + 1)); done"
+
 fn apply_chromium(l: Look, mut said: Vec<Said>) needs { Work } fails { std.os.Errno, Stop } {
     let .Some(surface) = l.c.get_view_str("surface") else { fail Stop.Fail { msg: "'surface'" } }
     let policy = "{\"BrowserThemeColor\": \"#$surface\", \"BrowserColorScheme\": \"device\"}"
@@ -272,7 +277,7 @@ fn apply_chromium(l: Look, mut said: Vec<Said>) needs { Work } fails { std.os.Er
         }
         let _ = run_input(["sudo", "-n", "tee", "$dir/bygones.json"], policy, quiet)?
         // Not waited on: if no browser is running, this starts one, and it can take seconds to exit
-        run_detached([cmd.clone(), "--refresh-platform-policy", "--no-startup-window"], Spawn { detached: true, ..quiet.clone() })?
+        run_detached(["/bin/sh", "-c", REFRESH, "sh", dir.clone(), cmd.clone()], Spawn { detached: true, ..quiet.clone() })?
     }
 }
 
