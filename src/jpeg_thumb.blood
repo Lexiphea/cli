@@ -128,7 +128,7 @@ fn Huff.skips(h: Huff, most: u64) -> [u64; 4096] {
 /// Room for the bytes being read. Reads stop to refill when less than `MARGIN` is left, more than the
 /// blocks of a step can take.
 const HELD: u64 = 32768
-const MARGIN: u64 = 2048
+const MARGIN: u64 = 3072
 
 /// A scan's bits. `body` holds the part being read without stuffing, and zeros after its end.
 struct Scan {
@@ -285,6 +285,13 @@ fn halved(at: [u64], down: u64) -> Vec<u64> {
     out
 }
 
+/// The nearest samples of a component with one for each `by` pixels.
+fn every(at: [u64], by: u64) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(at.len())
+    for v in at { out.push(v / by) }
+    out
+}
+
 /// A colour component.
 struct Plane {
     /// Blocks in a unit of an interleaved scan, across and down
@@ -300,6 +307,9 @@ struct Plane {
     /// The samples, `width` in each row
     grid: Vec<u8>
     width: u64
+    /// Whether it is halved across and down, so that two samples make up each pixel
+    hx: bool
+    vx: bool
     quant: Vec<i32>
     /// Progressive: the coefficients of the blocks with pixels to take, and where each block's row and column
     /// puts it among them
@@ -390,7 +400,7 @@ fn read_block(mut top: Top, body: [u8], h: Huff, mut block: [i16]) -> bool {
 struct Coding { dc: Huff, ac: Huff, differences: [u32; 4096], skips: [u16; 4096] }
 
 /// The codes of a baseline scan, and which ones each component has.
-struct Codings { list: Vec<Coding>, uses: [u64; 3] }
+struct Codings { list: Vec<Coding>, uses: [u64; 4] }
 
 fn Codings.of(c: Codings, component: u64) -> view Coding { c.list[c.uses[component]] }
 
@@ -440,7 +450,7 @@ fn Coding.rest(coding: Coding, mut t: Top, body: [u8]) -> bool {
 
 /// Read `count` units from unit `first` on. `before` has the value that each component's next difference adds to.
 @overflow(wrap)
-fn baseline(mut s: Scan, data: [u8], coding: Codings, mut planes: Vec<Plane>, first: u64, count: u64, mut before: [i32; 3]) -> bool {
+fn baseline(mut s: Scan, data: [u8], coding: Codings, mut planes: Vec<Plane>, first: u64, count: u64, mut before: [i32; 4]) -> bool {
     let t = s.top
     let units = planes[0].wide / planes[0].h
     let block: [i16; 64] = [0; 64]
@@ -495,7 +505,7 @@ fn baseline(mut s: Scan, data: [u8], coding: Codings, mut planes: Vec<Plane>, fi
 
 /// The start of a unit: its place in bits from the start of the part, its number, and the values before it.
 @derive(Copy)
-struct Mark { at: u64, unit: u64, dc: [i32; 3] }
+struct Mark { at: u64, unit: u64, dc: [i32; 4] }
 
 /// Pass the unit at `m`. False if something is wrong.
 @overflow(wrap)
@@ -518,7 +528,7 @@ fn pass_unit(mut s: Scan, data: [u8], coding: Codings, planes: Vec<Plane>, mut m
 /// Find starts of units up to bit `to`, not knowing where one is. The last answer is the first from there on.
 fn guess(mut s: Scan, data: [u8], coding: Codings, planes: Vec<Plane>, to: u64) -> Vec<Mark> {
     let out: Vec<Mark> = []
-    let m = Mark { at: 0, unit: 0, dc: [0; 3] }
+    let m = Mark { at: 0, unit: 0, dc: [0; 4] }
     while m.at < to {
         if m.unit % 8 == 0 { out.push(m) }
         if pass_unit(mut s, data, coding, planes, mut m) { continue }
@@ -526,7 +536,7 @@ fn guess(mut s: Scan, data: [u8], coding: Codings, planes: Vec<Plane>, to: u64) 
         if m.at + 8 > to { break }
         out.clear()
         if !s.pass(data, 64) { break }
-        m = Mark { at: s.place(), unit: 0, dc: [0; 3] }
+        m = Mark { at: s.place(), unit: 0, dc: [0; 4] }
     }
     out.push(m)
     out
@@ -544,12 +554,12 @@ fn unmarked(data: [u8], coding: Codings, mut planes: Vec<Plane>, starts: [u64], 
     let s = scan_of(starts[lane], end)
     let to = plain_len(data[starts[lane]..starts[lane + 1]]) * 8
     let found = guess(mut s, data, coding, planes, to)
-    let now = Mark { at: 0, unit: 0, dc: [0; 3] }
+    let now = Mark { at: 0, unit: 0, dc: [0; 4] }
     if lane > 0 {
-        let b: [u8; 28] = [0; 28]
-        if ((try std.os.Libc.read(hand[lane - 1].read, mut b)).ok() ?? 0) != 28 { return false }
-        now = Mark { at: std.bytes.load_u64_le(b, 0), unit: std.bytes.load_u64_le(b, 8), dc: [0; 3] }
-        for c in 0..3u64 { now.dc[c] = std.bytes.load_u32_le(b, 16 + c * 4).to_i32() }
+        let b: [u8; 32] = [0; 32]
+        if ((try std.os.Libc.read(hand[lane - 1].read, mut b)).ok() ?? 0) != 32 { return false }
+        now = Mark { at: std.bytes.load_u64_le(b, 0), unit: std.bytes.load_u64_le(b, 8), dc: [0; 4] }
+        for c in 0..4u64 { now.dc[c] = std.bytes.load_u32_le(b, 16 + c * 4).to_i32() }
     }
     // The starts that are right
     let marks: Vec<Mark> = [now]
@@ -562,7 +572,7 @@ fn unmarked(data: [u8], coding: Codings, mut planes: Vec<Plane>, starts: [u64], 
             let from = found[i]
             for f in found[i + 1..] {
                 let m = Mark { at: f.at, unit: f.unit - from.unit + now.unit, dc: f.dc }
-                for c in 0..3u64 { m.dc[c] += now.dc[c] - from.dc[c] }
+                for c in 0..4u64 { m.dc[c] += now.dc[c] - from.dc[c] }
                 marks.push(m)
             }
             now = marks[marks.len() - 1]
@@ -571,7 +581,7 @@ fn unmarked(data: [u8], coding: Codings, mut planes: Vec<Plane>, starts: [u64], 
         if !pass_unit(mut s, data, coding, planes, mut now) { return false }
     }
     if lane < hand.len() {
-        let b = std.bytes.Bytes.with_capacity(28)
+        let b = std.bytes.Bytes.with_capacity(32)
         b.push_u64_le(now.at - to)
         b.push_u64_le(now.unit)
         for d in now.dc { b.push_u32_le(d.to_u32()) }
@@ -638,7 +648,7 @@ fn spots_of(p: Part, planes: Vec<Plane>, only: u64) -> (Vec<Spot>, u64, u64) {
 @overflow(wrap)
 fn dc_scan(mut s: Scan, data: [u8], p: Part, codes: [Huff], mut planes: Vec<Plane>, only: u64, mine: (u64, u64)) -> bool {
     let t = s.top
-    let before: [i64; 3] = [0; 3]
+    let before: [i64; 4] = [0; 4]
     let (spots, units, rows) = spots_of(p, planes, only)
     let quick: Vec<[u32; 4096]> = []
     for h in codes {
@@ -1031,8 +1041,8 @@ fn progressive(data: [u8], j: Jpeg, mut planes: Vec<Plane>, mine: (u64, u64)) ->
 struct Part {
     count: u64
     /// Each component's DC code, and the first one's AC code
-    dc: [u64; 3]
-    ac: [u64; 3]
+    dc: [u64; 4]
+    ac: [u64; 4]
     from: u64
     to: u64
     high: u64
@@ -1042,6 +1052,10 @@ struct Part {
     end: u64
     restarts: Vec<u64>
 }
+
+/// What the components are. `Ycck` is CMYK whose first three went through the YCC transform.
+@derive(Copy, Eq)
+enum Colours { Ycc, Rgb, Cmyk, Ycck }
 
 /// What is known of the file.
 struct Jpeg {
@@ -1057,14 +1071,15 @@ struct Jpeg {
     dcs: [u64; 4]
     acs: [u64; 4]
     /// The quantizer that each component got in its first scan
-    latched: [u64; 3]
+    latched: [u64; 4]
+    colours: Colours
 }
 
 fn big16(b: [u8], at: u64) -> u64 { b[at].to_u64() << 8 | b[at + 1].to_u64() }
 
 /// Find everything in the file. Refuses what the package does, and the rare cases.
 fn read_markers(data: [u8]) -> Option<Jpeg> {
-    let j = Jpeg { w: 0, h: 0, progressive: false, parts: [], interval: 0, scans: [], quants: [0; 4], dcs: [0; 4], acs: [0; 4], latched: [0; 3] }
+    let j = Jpeg { w: 0, h: 0, progressive: false, parts: [], interval: 0, scans: [], quants: [0; 4], dcs: [0; 4], acs: [0; 4], latched: [0; 4], colours: .Ycc }
     if data.len() < 4 || data[0] != 0xff || data[1] != 0xd8 { return .None }
     let at: u64 = 2
     let jfif = false
@@ -1120,7 +1135,7 @@ fn read_markers(data: [u8]) -> Option<Jpeg> {
             j.h = big16(data, from + 1)
             j.w = big16(data, from + 3)
             let n = data[from + 5].to_u64()
-            if j.w == 0 || j.h == 0 || (n != 1 && n != 3) || size != 8 + n * 3 { return .None }
+            if j.w == 0 || j.h == 0 || (n != 1 && n != 3 && n != 4) || size != 8 + n * 3 { return .None }
             for i in 0..n {
                 let c = data[from + 6 + i * 3..from + 9 + i * 3]
                 for p in j.parts { if p[0] == c[0] { return .None } }
@@ -1131,7 +1146,7 @@ fn read_markers(data: [u8]) -> Option<Jpeg> {
             if size < 6 { return .None }
             let n = data[from].to_u64()
             if j.w == 0 || n == 0 || n > j.parts.len() || size != 6 + n * 2 || j.scans.len() >= 16 { return .None }
-            let p = Part { count: n, dc: [0; 3], ac: [0; 3], from: data[end - 3].to_u64(), to: data[end - 2].to_u64(), high: data[end - 1].to_u64() >> 4, low: data[end - 1].to_u64() & 15, start: end, end: 0, restarts: [] }
+            let p = Part { count: n, dc: [0; 4], ac: [0; 4], from: data[end - 3].to_u64(), to: data[end - 2].to_u64(), high: data[end - 1].to_u64() >> 4, low: data[end - 1].to_u64() & 15, start: end, end: 0, restarts: [] }
             let c: u64 = 0
             // All components in order, or a single one
             if n > 1 {
@@ -1166,8 +1181,10 @@ fn read_markers(data: [u8]) -> Option<Jpeg> {
     if begun == 0 || begun != (1u64 << j.parts.len()) - 1 { return .None }
     // Colours other than YCbCr
     if j.parts.len() == 3 {
-        if adobe is .Some(t) { if t != 1 { return .None } } else if !jfif && j.parts[0][0] == 'R' && j.parts[1][0] == 'G' && j.parts[2][0] == 'B' { return .None }
+        let named = adobe is .None && j.parts[0][0] == 'R' && j.parts[1][0] == 'G' && j.parts[2][0] == 'B'
+        if !jfif && (named || adobe == .Some(0)) { j.colours = .Rgb }
     }
+    if j.parts.len() == 4 { j.colours = if (adobe ?? 0) == 0 { .Cmyk } else { .Ycck } }
     .Some(j)
 }
 
@@ -1217,27 +1234,36 @@ fn jpeg_thumb(data: [u8], helpers: u64) -> Option<Rgb8> needs { Forks } {
     let xs = samples(j.w, tw)
     let ys = samples(j.h, th)
     let grey = j.parts.len() == 1
-    let (mh, mv) = if grey { (1u64, 1u64) } else { (j.parts[0][1].to_u64(), j.parts[0][2].to_u64()) }
-    if j.w * j.h > 1 << 26 || !((mh == 1 && mv == 1) || (mh == 2 && mv <= 2 && mv > 0 && j.w > 4)) { return .None }
-    for i in 1..j.parts.len() { if j.parts[i][1] != 1 || j.parts[i][2] != 1 { return .None } }
     if grey && (j.parts[0][1] == 0 || j.parts[0][1] > 4 || j.parts[0][2] == 0 || j.parts[0][2] > 4) { return .None }
+    let (mh, mv, unit) = (1u64, 1u64, 0u64)
+    if !grey {
+        for p in j.parts {
+            mh = std.num.max(mh, p[1].to_u64())
+            mv = std.num.max(mv, p[2].to_u64())
+            unit += p[1].to_u64() * p[2].to_u64()
+        }
+        for p in j.parts { if p[1] == 0 || p[2] == 0 || mh % p[1].to_u64() != 0 || mv % p[2].to_u64() != 0 { return .None } }
+    }
+    if j.w * j.h > 1 << 26 || mh > 4 || mv > 4 || unit > 10 { return .None }
     let ux = ceil_div(j.w, mh * 8)
     let uy = ceil_div(j.h, mv * 8)
     let planes: Vec<Plane> = []
     for i in 0..j.parts.len() {
-        let (h, v) = if i == 0 { (mh, mv) } else { (1u64, 1u64) }
-        // Chroma in each direction: halved, or as it is
-        let (hx, vx) = (mh / h == 2, mv / v == 2)
+        let (h, v) = if grey { (1u64, 1u64) } else { (j.parts[i][1].to_u64(), j.parts[i][2].to_u64()) }
         let w = ceil_div(j.w * h, mh)
         let t = ceil_div(j.h * v, mv)
+        // Halved components are smoothed as libjpeg does, and all others repeat the nearest sample
+        let (across, down) = (mh / h, mv / v)
+        let smooth = across <= 2 && down <= 2 && (across == 1 || w > 2)
+        let (hx, vx) = (smooth && across == 2, smooth && down == 2)
         let q = j.latched[i]
         let quant: Vec<i32> = Vec.filled(64, 0)
         for k in 0..64u64 { quant[ZIGZAG[k]] = if q & 1 == 0 { data[(q >> 1) + k].to_i32() } else { big16(data, (q >> 1) + k * 2).to_i32() } }
         let width = if hx { tw * 2 } else { tw }
         planes.push(Plane {
             h, v, wide: ux * h, high: uy * v, across: ceil_div(w, 8), down: ceil_div(t, 8),
-            xs: side_of(if hx { halved(xs, w) } else { xs.clone() }, ux * h), ys: side_of(if vx { halved(ys, t) } else { ys.clone() }, uy * v),
-            grid: Vec.filled(width * if vx { th * 2 } else { th }, 0), width, quant,
+            xs: side_of(if hx { halved(xs, w) } else { every(xs, across) }, ux * h), ys: side_of(if vx { halved(ys, t) } else { every(ys, down) }, uy * v),
+            grid: Vec.filled(width * if vx { th * 2 } else { th }, 0), width, hx, vx, quant,
             coeffs: [], col_slot: [], row_slot: [], set: [],
         })
     }
@@ -1245,15 +1271,19 @@ fn jpeg_thumb(data: [u8], helpers: u64) -> Option<Rgb8> needs { Forks } {
     if (ux * uy + 7) / 8 > j.scans[0].end - j.scans[0].start { return .None }
     if j.progressive {
         let n = planes.len()
+        // The package refuses more blocks than this
+        let blocks: u64 = 0
+        for p in planes { blocks += p.wide * p.high }
+        if blocks > 1 << 22 { return .None }
         // Components share the scans of DC values, so one process reads them all at once
-        let good = if helpers >= 2 && j.w * j.h > 1 << 20 { share(n, n, mut planes, { i, mut planes => progressive(data, j, mut planes, (i, i + 1)) }) }
+        let good = if helpers >= 2 && j.w * j.h > 1 << 20 { share(std.num.min(helpers + 1, n), n, mut planes, { i, mut planes => progressive(data, j, mut planes, (i, i + 1)) }) }
             else { progressive(data, j, mut planes, (0, n)) }
         if !good { return .None }
-        return .Some(render(planes, xs, ys, mh == 2, mv == 2))
+        return .Some(render(planes, xs, ys, j.colours))
     }
     if j.scans.len() != 1 { return .None }
     let p = j.scans[0]
-    let coding = Codings { list: [], uses: [0; 3] }
+    let coding = Codings { list: [], uses: [0; 4] }
     for i in 0..p.count {
         if i > 0 && p.dc[i] == p.dc[i - 1] && p.ac[i] == p.ac[i - 1] {
             coding.uses[i] = coding.uses[i - 1]
@@ -1288,7 +1318,7 @@ fn jpeg_thumb(data: [u8], helpers: u64) -> Option<Rgb8> needs { Forks } {
             hand.push(pipe)
         }
         if !share(lanes, lanes, mut planes, { lane, mut planes => unmarked(data, coding, mut planes, starts, lane, total, hand) }) { return .None }
-        return .Some(render(planes, xs, ys, mh == 2, mv == 2))
+        return .Some(render(planes, xs, ys, j.colours))
     }
     // Each takes a run of the parts between restarts
     lanes = std.num.min(lanes, parts)
@@ -1298,13 +1328,13 @@ fn jpeg_thumb(data: [u8], helpers: u64) -> Option<Rgb8> needs { Forks } {
         for i in parts * lane / lanes..parts * (lane + 1) / lanes {
             if !ok { break }
             s.restart(if i == 0 { p.start } else { p.restarts[i - 1] }, if i + 1 < parts { p.restarts[i] - 2 } else { p.end })
-            let dc: [i32; 3] = [0; 3]
+            let dc: [i32; 4] = [0; 4]
             ok = baseline(mut s, data, coding, mut planes, i * interval, std.num.min(interval, total - i * interval), mut dc)
         }
         ok
     })
     if !good { return .None }
-    .Some(render(planes, xs, ys, mh == 2, mv == 2))
+    .Some(render(planes, xs, ys, j.colours))
 }
 
 /// Do `jobs` jobs in this process and forks of it, `lanes` in all, and collect the samples that each one
@@ -1367,36 +1397,50 @@ fn huff_at(data: [u8], at: u64) -> Option<Huff> {
     huff_of(data[at..at + 16 + n])
 }
 
-/// The pixels from each component's samples, with libjpeg's smooth chroma and Pillow's rounding.
+/// A component's value at a pixel of the thumbnail, smoothed like libjpeg does it.
+@inline
 @overflow(wrap)
-fn render(planes: [Plane], xs: [u64], ys: [u64], hx: bool, vx: bool) -> Rgb8 {
+fn Plane.value(p: Plane, x: u64, y: u64, xs: [u64], ys: [u64]) -> i32 {
+    if !p.hx && !p.vx { return p.grid[y * p.width + x].to_i32() }
+    if !p.hx {
+        let v = p.grid[y * 2 * p.width + x].to_i32() * 3 + p.grid[(y * 2 + 1) * p.width + x].to_i32()
+        return v + (if ys[y] % 2 == 1 { 2 } else { 1 }) >> 2
+    }
+    let far = xs[x] % 2 == 1
+    let near: [i32; 2] = [0; 2]
+    for k in 0..2u64 {
+        near[k] = if p.vx { p.grid[y * 2 * p.width + x * 2 + k].to_i32() * 3 + p.grid[(y * 2 + 1) * p.width + x * 2 + k].to_i32() }
+            else { p.grid[y * p.width + x * 2 + k].to_i32() }
+    }
+    let v = near[0] * 3 + near[1]
+    if p.vx { v + (if far { 7 } else { 8 }) >> 4 } else { v + (if far { 2 } else { 1 }) >> 2 }
+}
+
+/// The pixels from each component's samples, with libjpeg's colours and Pillow's rounding.
+@overflow(wrap)
+fn render(planes: [Plane], xs: [u64], ys: [u64], colours: Colours) -> Rgb8 {
     let out: Vec<u8> = Vec.with_capacity(xs.len() * ys.len() * 3)
     for y in 0..ys.len() {
         for x in 0..xs.len() {
-            let luma = planes[0].grid[y * planes[0].width + x].to_i32()
+            let c: [i32; 4] = [0; 4]
+            for i in 0..planes.len() { c[i] = planes[i].value(x, y, xs, ys) }
             if planes.len() == 1 {
-                for _ in 0..3u64 { out.push(luma.to_u8()) }
+                for _ in 0..3u64 { out.push(c[0].to_u8()) }
                 continue
             }
-            let colour: [i32; 2] = [0; 2]
-            for i in 0..2u64 {
-                let p = planes[i + 1]
-                colour[i] = if !hx { p.grid[y * p.width + x].to_i32() } else {
-                    let far = xs[x] % 2 == 1
-                    let near: [i32; 2] = [0; 2]
-                    for k in 0..2u64 {
-                        near[k] = if vx { p.grid[y * 2 * p.width + x * 2 + k].to_i32() * 3 + p.grid[(y * 2 + 1) * p.width + x * 2 + k].to_i32() }
-                            else { p.grid[y * p.width + x * 2 + k].to_i32() }
-                    }
-                    let v = near[0] * 3 + near[1]
-                    if vx { v + (if far { 7 } else { 8 }) >> 4 } else { v + (if far { 2 } else { 1 }) >> 2 }
+            if colours == .Ycc || colours == .Ycck {
+                let (blue, red) = (c[1] - 128, c[2] - 128)
+                let rgb = [
+                    c[0] + (91881 * red + 32768 >> 16),
+                    c[0] - (22554 * blue + 46802 * red + 32768 >> 16),
+                    c[0] + (116130 * blue + 32768 >> 16),
+                ]
+                for i in 0..3u64 {
+                    let v = std.num.min(std.num.max(rgb[i], 0), 255)
+                    c[i] = if colours == .Ycck { 255 - v } else { v }
                 }
-                colour[i] -= 128
             }
-            let red = luma + (91881 * colour[1] + 32768 >> 16)
-            let green = luma - (22554 * colour[0] + 46802 * colour[1] + 32768 >> 16)
-            let blue = luma + (116130 * colour[0] + 32768 >> 16)
-            for v in [red, green, blue] { out.push(std.num.min(std.num.max(v, 0), 255).to_u8()) }
+            for i in 0..3u64 { out.push((if planes.len() == 4 { (c[i] * c[3] + 127) / 255 } else { c[i] }).to_u8()) }
         }
     }
     Rgb8 { w: xs.len(), h: ys.len(), px: out }
