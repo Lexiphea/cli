@@ -639,7 +639,7 @@ fn least(monitors: std.json.Value, key: str) -> f64 fails { Stop } {
 /// Does a wallpaper reach the size? A video's cache is filled on the way and handed over.
 fn fits(c_cache: str, wall: str, least: (f64, f64)) -> Option<Option<Cached>> needs { Work } {
     if !is_video(wall) {
-        let (w, h) = image_size(wall)?
+        let (w, h) = image_size(wall, least)?
         return if w.to_f64() >= least.0 && h.to_f64() >= least.1 { .Some(.None) } else { .None }
     }
     let video = probe_mp4(wall)
@@ -680,13 +680,19 @@ fn saved_size(path: str) -> Option<(u64, u64)> needs { std.os.Libc } {
     if w > 0 && h > 0 { .Some((w, h)) } else { .None }
 }
 
-fn image_size(wall: str) -> Option<(u64, u64)> needs { Work } {
+/// An image's size. A TIFF that is smaller than `least` either way may give its size before it is rotated.
+fn image_size(wall: str, least: (f64, f64)) -> Option<(u64, u64)> needs { Work } {
     let fd = (try std.os.open(wall, O_CLOEXEC, 0)).ok()?
     defer std.os.close_quiet(move fd)
     // The header is mostly at the very start, and nearly always near it
     let start: [u8; 4096] = [0; 4096]
     let n = (try std.os.read(fd, mut start)).ok() ?? 0
     if is_tiff(start) {
+        // Only ffmpeg knows if it can decode one, but that doesn't matter for one that is too small
+        if tiff_size(fd, start) is .Some(s) {
+            let (long, short) = (std.num.max(s.0, s.1).to_f64(), std.num.min(s.0, s.1).to_f64())
+            if long < least.0.max(least.1) || short < least.0.min(least.1) { return .Some(s) }
+        }
         let frame = (try first_frame(wall, 0)).ok()?
         return .Some((frame.w, frame.h))
     }
@@ -695,8 +701,50 @@ fn image_size(wall: str) -> Option<(u64, u64)> needs { Work } {
     let head: Vec<u8> = Vec.filled(65536, 0)
     n = (try fd.pread(mut head, 0)).ok() ?? 0
     if probe_start(mut head[..n], size) is .Some(h) { return .Some((h.w.to_u64(), h.h.to_u64())) }
-    let h = image.probe((try read_bytes(wall)).ok()?, WALL_CAPS)?
+    let h = probe_whole(wall, fd)?
     .Some((h.w.to_u64(), h.h.to_u64()))
+}
+
+/// `image.probe` on a whole file. It wants all of a WebP, and an image can come after much else, but it looks
+/// at little of that. So map a file if possible, unless it is so small that reading it is quicker.
+fn probe_whole(wall: str, fd: std.os.Fd) -> Option<image.Header> needs { Work } {
+    if std.sys.stat_size((try fd.fstat()).ok()?) > 1 << 17 {
+        let mapped = (try map_file(fd, false)).ok()?
+        if move mapped is .Some(map) {
+            let found = image.probe(map.view_of(), WALL_CAPS)
+            let _ = try std.ReadMap.close(move map)
+            return found
+        }
+    }
+    image.probe((try read_bytes(wall)).ok()?, WALL_CAPS)
+}
+
+/// `n` bytes of a TIFF as a number.
+fn tiff_number(little: bool, b: [u8], at: u64, n: u64) -> u64 {
+    if !little { return be(b, at, n) }
+    let x: u64 = 0
+    for i in 0..n { x |= b[at + i].to_u64() << i * 8 }
+    x
+}
+
+/// The size in a TIFF's first directory, if it is a plain one. `start` is the start of the file.
+fn tiff_size(fd: std.os.Fd, start: [u8]) -> Option<(u64, u64)> needs { std.os.Libc } {
+    let little = start[0] == 'I'
+    let dir = tiff_number(little, start, 4, 4)
+    let count = tiff_number(little, read_at(fd, dir, 2)?, 0, 2)
+    let entries = read_at(fd, dir + 2, count * 12)?
+    let size: [u64; 2] = [0; 2]
+    for i in 0..count {
+        let at = i * 12
+        let tag = tiff_number(little, entries, at, 2)
+        if tag != 256 && tag != 257 { continue }
+        // One number, with 2 or 4 bytes
+        let kind = tiff_number(little, entries, at + 2, 2)
+        if (kind != 3 && kind != 4) || tiff_number(little, entries, at + 4, 4) != 1 || size[tag - 256] != 0 { return .None }
+        size[tag - 256] = tiff_number(little, entries, at + 8, if kind == 3 { 2 } else { 4 })
+    }
+    if size[0] == 0 || size[1] == 0 { return .None }
+    .Some((size[0], size[1]))
 }
 
 /// `image.probe` on the start of a file of `size` bytes. It wants all of a PNG's first IDAT chunk, but only looks
