@@ -251,6 +251,74 @@ TEST
 }
 check "a hanging browser holds up neither this scheme change nor the next" chromium_refresh
 
+# Each of these hangs in its own home, while the next scheme change waits for the same lock.
+stuck_tools() {
+    reset_sandbox
+    sandbox_run timeout -k 1 15 unshare --pid --fork --kill-child --mount-proc bash -eu -s -- "$CLI" <<'TEST'
+mkdir "$TMPDIR/stuck"
+printf '#!/bin/sh\nexec sleep 60\n' > "$TMPDIR/stuck/dconf"
+chmod +x "$TMPDIR/stuck/dconf"
+home() {
+    export XDG_CONFIG_HOME="$TMPDIR/$1/config" XDG_STATE_HOME="$TMPDIR/$1/state"
+    mkdir -p "$XDG_CONFIG_HOME/bygones" "$XDG_STATE_HOME"
+    echo "{\"theme\": {\"enableTerm\": false, \"enableChromium\": false$2}}" > "$XDG_CONFIG_HOME/bygones/cli.json"
+}
+# A hook can take as long as it likes, but not the lock
+hook() (
+    home hook ', "postHook": "touch $XDG_STATE_HOME/hooked; exec sleep 60"'
+    "$1" scheme set -n gruvbox -f hard &
+    until [[ -e $XDG_STATE_HOME/hooked ]]; do sleep .01; done
+    home hook ''
+    timeout 2 "$1" scheme set -n catppuccin -f mocha
+    kill -0 $!
+)
+dconf() (
+    home dconf ''
+    PATH="$TMPDIR/stuck:$PATH" "$1" scheme set -n gruvbox -f hard 2> "$TMPDIR/dconf.err" &
+    sleep .2
+    timeout 8 "$1" scheme set -n catppuccin -f mocha
+    wait $!
+    grep -q 'apply_gtk().*timed out' "$TMPDIR/dconf.err"
+)
+# Hyprland's queue is full too, so that not even connecting works
+hyprland() (
+    home hyprland ''
+    export XDG_RUNTIME_DIR="$TMPDIR/rt" HYPRLAND_INSTANCE_SIGNATURE=stuck
+    mkdir -p "$XDG_RUNTIME_DIR/hypr/stuck"
+    python3 -I - "$XDG_RUNTIME_DIR/hypr/stuck/.socket.sock" <<'PY' &
+import socket, sys, time
+s = socket.socket(socket.AF_UNIX)
+s.bind(sys.argv[1])
+s.listen(1)
+time.sleep(60)
+PY
+    until [[ -S $XDG_RUNTIME_DIR/hypr/stuck/.socket.sock ]]; do sleep .01; done
+    for flavour in hard medium soft hard; do
+        timeout 3 "$1" scheme set -n gruvbox -f $flavour 2> "$TMPDIR/hyprland.err"
+        grep -q 'apply_hypr().*timed out' "$TMPDIR/hyprland.err"
+    done
+    [[ -e $XDG_CONFIG_HOME/btop/themes/bygones.theme && ! -e $XDG_CONFIG_HOME/hypr/scheme/current.conf ]]
+)
+hook "$1" & a=$!
+dconf "$1" & b=$!
+hyprland "$1" & c=$!
+wait $a && echo hook; wait $b && echo dconf; wait $c && echo hyprland
+TEST
+}
+# Hooks take turns, in the order of the changes they are for
+hooks_in_turn() {
+    reset_sandbox
+    echo '{"theme": {"enableTerm": false, "enableChromium": false, "postHook": "echo start $SCHEME_FLAVOUR >> $TMPDIR/hooks; sleep .3; echo end $SCHEME_FLAVOUR >> $TMPDIR/hooks"}}' > "$SB/config/bygones/cli.json"
+    sandbox_run "$CLI" scheme set -n gruvbox -f hard &
+    until [[ -e $SB/tmp/hooks ]]; do sleep .01; done
+    sandbox_run "$CLI" scheme set -f soft &
+    wait
+    [[ $(cat "$SB/tmp/hooks") == $'start hard\nend hard\nstart soft\nend soft' ]]
+}
+check "the hooks of two quick changes don't overlap" hooks_in_turn
+check "a stuck hook, dconf or Hyprland doesn't hold up the next scheme change" \
+    eval '[[ $(stuck_tools) == $'"'"'hook\ndconf\nhyprland'"'"' ]]'
+
 # A private PID namespace keeps the recorder lookup away from real processes.
 record_start() {
     sandbox_run timeout -k 1 5 unshare --pid --fork --kill-child --mount-proc bash -eu -s -- "$CLI" <<'TEST'

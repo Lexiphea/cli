@@ -272,7 +272,7 @@ fn file_uri(p: str) -> str {
 }
 
 fn wait_gone(pid: i32, fd: i32) needs { std.sys.Clock, std.os.Libc } {
-    await_exit(fd)
+    let _ = await_exit(fd, -1)
     while pid_alive(pid) { std.sys.Clock.sleep(std.time.millis(15)) }
 }
 

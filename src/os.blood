@@ -258,6 +258,8 @@ pub struct Spawn {
     pub env: Option<Vec<str>> = .None
     /// Its own session, so it can outlive us
     pub detached: bool = false
+    /// For `run_status` and `run_input`: kill it and fail with ETIMEDOUT after this many milliseconds
+    pub limit: i32 = -1
 }
 
 /// This process's environment with some variables added or replaced.
@@ -288,22 +290,27 @@ pub fn spawn(argv: Vec<str>, how: Spawn) -> std.sys.IoChild needs { std.sys.Proc
 /// A process to wait for, by a descriptor when the kernel has them.
 pub fn watch_pid(pid: i32) -> i32 needs { Posix } { (try Posix.pidfd_open(pid, 0)).ok() ?? -1 }
 
-/// Block until a watched process exits, and stop watching it.
-pub fn await_exit(fd: i32) needs { std.os.Libc } {
-    if fd < 0 { return }
-    let _ = std.os.term_poll(fd, 1, -1)
+/// Block until a watched process exits, or for `limit` milliseconds, and stop watching it. False if that
+/// was too short.
+pub fn await_exit(fd: i32, limit: i32) -> bool needs { std.os.Libc } {
+    if fd < 0 { return true }
+    let ready = std.os.term_poll(fd, 1, limit)
     std.os.close_quiet(std.os.from_raw(fd))
+    ready != 0
 }
 
 /// Wait for a child whose output has been read. On its own, `IoChild.wait` only looks every 10 ms.
-pub fn wait_child(move c: std.sys.IoChild) -> std.sys.Exit needs { std.sys.Process, std.os.Libc, Posix } fails { std.os.Errno } {
-    await_exit(watch_pid(c.pid().to_i32()))
+pub fn wait_child(move c: std.sys.IoChild, limit: i32) -> std.sys.Exit needs { std.sys.Process, std.os.Libc, Posix } fails { std.os.Errno } {
+    if !await_exit(watch_pid(c.pid().to_i32()), limit) {
+        std.sys.IoChild.abort(move c)
+        fail std.os.Errno { code: std.os.ETIMEDOUT }
+    }
     try { std.sys.IoChild.wait(move c)? } catch { std.sys.IoError { kind, .. } => fail std.os.Errno { code: io_code(kind) } }
 }
 
 /// Run to completion.
 pub fn run_status(argv: Vec<str>, how: Spawn) -> std.sys.Exit needs { std.sys.Process, std.os.Libc, Posix } fails { std.os.Errno } {
-    wait_child(spawn(argv, how)?)?
+    wait_child(spawn(argv, how)?, how.limit)?
 }
 
 /// Start and leave running.
@@ -324,7 +331,7 @@ pub fn run_input(argv: Vec<str>, input: [u8], how: Spawn) -> std.sys.Exit needs 
     let c = spawn(argv, Spawn { stdin: .Pipe, ..how.clone() })?
     let _ = try c.write_all(input)
     c.close_stdin()
-    wait_child(move c)?
+    wait_child(move c, how.limit)?
 }
 
 /// Run to completion, returning stdout's bytes.
@@ -340,7 +347,7 @@ pub fn run_output(argv: Vec<str>, how: Spawn) -> (std.sys.Exit, std.bytes.Bytes)
         std.sys.IoChild.abort(move c)
         fail std.os.Errno { code: read }
     }
-    (wait_child(move c)?, move out)
+    (wait_child(move c, -1)?, move out)
 }
 
 pub fn succeeded(e: std.sys.Exit) -> bool { e is .Code(0) }
@@ -432,21 +439,43 @@ pub fn hypr_socket() -> str needs { std.sys.Env } {
 /// `j/<msg>` to Hyprland's socket, as JSON.
 pub fn hypr_json(msg: str) -> std.json.Value needs { std.sys.Env, std.os.Libc } fails { std.os.Errno, Stop } { hypr_ask(hypr_socket(), msg)? }
 
+/// How many milliseconds Hyprland gets to take a request, and then for each part of its answer
+const HYPR_LIMIT: i32 = 1000
+
+/// Connect to Hyprland. When it hangs, its queue soon fills up, and then connecting would block as well.
+fn hypr_connect(socket: str) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+    for _ in 0..HYPR_LIMIT / 10 {
+        match move (try std.os.unix_connect_nonblocking(socket)) {
+            .Ok(fd) => return fd,
+            .Err(std.os.Errno { code }) => { if code != std.os.EAGAIN { fail std.os.Errno { code } } }
+        }
+        let _ = std.os.term_poll(-1, 0, 10)
+    }
+    fail std.os.Errno { code: std.os.ETIMEDOUT }
+}
+
 fn hypr_ask(socket: str, msg: str) -> std.json.Value needs { std.os.Libc } fails { std.os.Errno, Stop } {
-    let fd = std.os.unix_connect(socket)?
+    let fd = hypr_connect(socket)?
     defer std.os.close_quiet(move fd)
     std.os.send_all(fd, "j/$msg")?
     let buf = std.bytes.Bytes.new()
-    while buf.read_from_fd(fd, 8192)? > 0 {}
+    while true {
+        if std.os.term_poll(fd.borrow().raw_fd(), 1, HYPR_LIMIT) == 0 { fail std.os.Errno { code: std.os.ETIMEDOUT } }
+        if buf.read_from_fd(fd, 8192)? == 0 { break }
+    }
     try { std.json.Value.parse_bytes(buf)? } catch { std.json.Bad { .. } => fail Stop.Fail { msg: "invalid JSON from Hyprland" } }
 }
 
-/// Is Hyprland running a Lua config? Any failure means no.
-pub fn is_lua_config(socket: str) -> bool needs { std.os.Libc } {
+/// Is Hyprland running a Lua config? Any failure means no, except that it doesn't answer: guessing wrong
+/// would write the file that it doesn't read.
+pub fn is_lua_config(socket: str) -> bool needs { std.os.Libc } fails { std.os.Errno } {
     try {
         let v = hypr_ask(socket, "status")?
         if v.get_view("configProvider") is .Some(x) { (x.as_str() ?? "") == "lua" } else { false }
-    } catch { _ => false }
+    } catch {
+        std.os.Errno { code } if code == std.os.ETIMEDOUT => fail std.os.Errno { code },
+        _ => false,
+    }
 }
 
 /// Python truthiness of a JSON value.

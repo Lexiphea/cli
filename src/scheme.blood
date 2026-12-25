@@ -86,6 +86,8 @@ pub struct Ctx {
     /// The thumbnail dynamic colours come from: the current one, or the one about to replace it
     pub thumb: Thumbnail
     pub effects: Vec<Effect>
+    /// The theme lock, once `lock` has it
+    pub lock_fd: i32 = -1
 }
 
 /// The next line of `text` from `at`, split as `str.splitlines()` does. Moves `at` past the line's end.
@@ -217,8 +219,8 @@ pub fn Ctx.new(move p: Paths) -> Ctx {
 
 /// Wait for any other command changing the scheme or wallpaper to finish, so that the state this one
 /// reads and the themes it writes always match. Call before reading any state. The lock is held until
-/// the process exits.
-pub fn Ctx.lock(c: Ctx) needs { std.os.Libc } fails { Stop } {
+/// `unlock`, or until the process exits.
+pub fn Ctx.lock(mut c: Ctx) needs { std.os.Libc } fails { Stop } {
     let dir = "${c.p.c_state}/scheme"
     let path = "$dir/theme.lock"
     try {
@@ -230,9 +232,36 @@ pub fn Ctx.lock(c: Ctx) needs { std.os.Libc } fails { Stop } {
             e => fail e,
         }
         let locked = try std.os.flock(fd, .Exclusive)
-        let _ = std.os.into_raw(move fd)
+        c.lock_fd = std.os.into_raw(move fd)
         locked?
     } catch { std.os.Errno { code } => fail Stop.Fail { msg: "cannot lock $path: ${errno_text(code)}" } }
+}
+
+/// How many milliseconds a hook waits for those of an earlier command
+const HOOK_PATIENCE: i32 = 10000
+
+/// Let the next command go on, before this one runs the user's `hooks`, if it has any. They can take as long as
+/// they like. Hooks still take turns, but one that is stuck only holds up the next for a while. Their lock is
+/// on the state folder, and also held until the process exits.
+pub fn Ctx.unlock(c: Ctx, hooks: bool) needs { std.os.Libc } {
+    if c.lock_fd < 0 { return }
+    let turn: i32 = if hooks { match move (try std.os.open(c.p.c_state, O_CLOEXEC, 0)) { .Ok(fd) => std.os.into_raw(move fd), .Err(_) => -1 } } else { -1 }
+    // Try before anyone else can get in between
+    let mine = turn < 0 || lock_raw(turn, .ExclusiveNonBlocking)
+    let _ = lock_raw(c.lock_fd, .Unlock)
+    for _ in 0..HOOK_PATIENCE / 10 {
+        if mine { break }
+        let _ = std.os.term_poll(-1, 0, 10)
+        mine = lock_raw(turn, .ExclusiveNonBlocking)
+    }
+}
+
+/// Lock a file that stays open.
+fn lock_raw(raw: i32, mode: std.os.FlockMode) -> bool needs { std.os.Libc } {
+    let fd = std.os.from_raw(raw)
+    let locked = try std.os.flock(fd, mode)
+    let _ = std.os.into_raw(move fd)
+    locked is .Ok(_)
 }
 
 /// scheme.json, or the default scheme (saved) if it's missing or invalid.

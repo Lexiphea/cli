@@ -49,6 +49,8 @@ fn Config.post_hook(c: Config, section: str) -> Option<str> fails { Stop } {
     .None
 }
 
+pub fn Config.has_hook(c: Config, section: str) -> bool { (try c.post_hook(section)) is .Ok(.Some(_)) }
+
 fn capitalize(s: str) -> str {
     if s.is_empty() { return "" }
     let first = std.text.decode_char(s, 0).len
@@ -170,7 +172,7 @@ fn apply_terms(l: Look) needs { Work } fails { std.os.Errno } {
 
 fn apply_hypr(l: Look) needs { Work } fails { std.os.Errno } {
     let dir = "${l.p.config}/hypr/scheme"
-    if is_lua_config(l.socket) { atomic_write("$dir/current.lua", gen_lua(l.c))? } else { atomic_write("$dir/current.conf", gen_conf(l.c))? }
+    if is_lua_config(l.socket)? { atomic_write("$dir/current.lua", gen_lua(l.c))? } else { atomic_write("$dir/current.conf", gen_conf(l.c))? }
 }
 
 fn apply_discord(l: Look) needs { Work } fails { std.os.Errno } {
@@ -190,7 +192,8 @@ fn apply_gtk(l: Look) needs { Work } fails { std.os.Errno, Stop } {
     // Most runs only change colours, so skip dconf when the settings are the ones it last loaded
     let last = "${l.p.c_state}/scheme/dconf.txt"
     if (read_opt(last) ?? "") != input {
-        if succeeded(run_input(["dconf", "load", "/org/gnome/desktop/interface/"], input, Spawn {})?) { atomic_write(last, input)? }
+        // The theme lock is held, so don't wait for ever
+        if succeeded(run_input(["dconf", "load", "/org/gnome/desktop/interface/"], input, Spawn { limit: 5000 })?) { atomic_write(last, input)? }
     }
     sync_papirus(l, col(l.c, "primary"))?
 }
@@ -408,7 +411,7 @@ fn run_jobs(jobs: Vec<Job>, l: Look) -> Vec<(u64, str, str)> needs { Rec } fails
     out
 }
 
-/// Every enabled app theme in parallel, then the post hook. The caller holds the theme lock.
+/// Every enabled app theme in parallel. The caller holds the theme lock.
 pub fn apply_colours(p: Paths, cfg: Config, s: Scheme, mut out: Out) needs { Rec } fails { std.os.Errno } {
     cfg.warn_invalid(mut out)
     let l = Look {
@@ -436,7 +439,10 @@ pub fn apply_colours(p: Paths, cfg: Config, s: Scheme, mut out: Out) needs { Rec
     for (_, name, text) in run_jobs(jobs, l)? {
         if name == "" { out.line(text) } else { std.sys.Stdio.eprintln("\x1b[31m:: Error: exception during \"$name()\": $text\x1b[0m") }
     }
+}
 
+/// The theme post hook, after `apply_colours`.
+pub fn theme_hook(cfg: Config, s: Scheme) needs { Sys } fails { std.os.Errno } {
     if (try cfg.post_hook("theme")) is .Ok(.Some(hook)) { run_hook(hook, scheme_env(s))? }
 }
 
@@ -457,7 +463,7 @@ fn scheme_env(s: Scheme) -> Vec<(str, str)> {
     ]
 }
 
-/// The wallpaper post hook, after `apply_colours`.
+/// The wallpaper post hook, after the theme one.
 pub fn wall_hook(c: Ctx, cfg: Config, wall: str, mut out: Out) needs { Sys } fails { std.os.Errno } {
     // Python reads the config again here, so an invalid one warns a second time
     cfg.warn_invalid(mut out)
