@@ -360,7 +360,8 @@ fn start_frame(wall: str, short: u64) -> std.sys.IoChild needs { std.sys.Process
     if short > 0 { argv.push("-nofind_stream_info") }
     if short > 1 { for a in ["-bsf:v", "noise=drop=gt(n\\,0)*gte(pts\\,startpts)"] { argv.push(a.clone()) } }
     // One decoder thread: with more, ffmpeg decodes frames past the first
-    for a in ["-loglevel", "error", "-threads", "1", "-i", wall.clone(), "-frames:v", "1", "-f", "image2pipe", "-c:v", "ppm", "-"] { argv.push(a.clone()) }
+    // For videos with more than 8 bits, ffmpeg would write a PPM with 16
+    for a in ["-loglevel", "error", "-threads", "1", "-i", wall.clone(), "-frames:v", "1", "-f", "image2pipe", "-c:v", "ppm", "-pix_fmt", "rgb24", "-"] { argv.push(a.clone()) }
     spawn(argv, Spawn { stdin: .Null, stdout: .Capture, stderr: if short > 0 { .Null } else { .Inherit } })?
 }
 

@@ -215,6 +215,11 @@ check "an empty fast decode falls back to normal stream probing" \
     eval 'exit_is 0 && grep -qx quick "$LOG" && grep -qx normal "$LOG" && cmp -s "$ROOT/stdout" "$ROOT/video-preview"'
 
 reset_sandbox
+ffmpeg -v error -f lavfi -i testsrc2=s=320x180:d=0.1 -pix_fmt yuv420p10le -c:v ffv1 "$SB/media/10-bit.mkv"
+run wallpaper -p "$SB/media/10-bit.mkv"
+check "a video with 10 bits per colour gives a preview" eval 'exit_is 0 && stdout_has "\"name\": \"dynamic\""'
+
+reset_sandbox
 run scheme set --nam nord
 check "abbreviated option: usage error" eval 'exit_is 2 && grep -q "unrecognized arguments: --nam" "$ROOT/stderr"'
 run wallpaper -f
