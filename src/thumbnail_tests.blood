@@ -248,6 +248,18 @@ test "a JPEG with unusual sampling or colours gives the package's thumbnail" {
     }
 }
 
+test "a progressive JPEG may have many scans" {
+    provide { std.sys.ProcSys, std.os.Libc, Posix } {
+        // 18, as ImageMagick writes for CMYK
+        let many = unpacked("eNr7f+P/OwY+x5T8pFSGFAYQ+H+bwZmBl5OLm4uDl5uLm4+Pl19YQVRYSEhYXUZOXEFP09BAT1NXx9jKy87YzM1cR9ch3NHNxy8oOMjILioxKiDBKzDI//8hBhEOBikGRRZnQQZfQYZIQQZvQYb/R4BCDMyMQMCAACyszGyMTP9vMfCxODP4MkQyeAMFGb15f5WHV1zblKoVzT5vwqN1Jl+V76j06osc+GH3+oL5j5TnpjdcWVk/+Lx7ESq4UuBJV/p1iZ9PpvADrVAUYGBkYWRmRdjAxMDIzCIoJGzIKiCiZAS0iYPRmYGRlal7pjdz9M2M0m2vFE/6x97J4rs16UbX56POclxPdjGu1fQOXvHzVTzv+XygoWICDMwMKEBB0QBqEps9k3k8yG8CjGDPIdQwMggIKio4wmy0V5RUZv8s1Rf6dOqpDo2rl/RuWz902w/UKSsA1MXExMyIpFPQ0DFQQDGxEK5ZIDDCLE7x7cSjHycwsvm8Cpy62lp99SuPG1tkhH8a2nodzw7d/ulq/mNICDAxMiOHAIjPIiJkaCQoLKqkDDbSFxQC064lb8z9bBRwapnunsszVi31Txa9c6goPWLbkYsvQna+lXPwvZ72uPIM0ExJoJnMyNHGIKjIIKDACDULGAYhb75xbDEHhwNGHDMKChgmKsLstVeMcrjx5tzla1UpHPvY+Fpuvju5oO3F1KVM26xlNwMNkAfaxYQSHEADDBUDEycKOC78CDdFYFLQTZE9EqEKx5Zv7r6x1tg7NVublbXz4gb3txwHN884w+gcN2+P6ZT5jN+EvtXjMJaJmUVYyIhVRNEQbGwkKFDWbZs7N+TH7Ik7RZ9q2r1W29au1tvTGiOzaeuqnG/cL3+vmDip4rDyF6CBIgKMqGmCwQFqCjA41IEKZATAsYoSEgKGgoqJjoEw6+wVjRrFxe+8S+jw0GJXd86w2LBN1d3j13SwbkiqYEBJFYqJAo6FcN0COkt2yPp+PvLZey0784xPfacttvlol61hLGVjD7L7vEbM7PTlt+un43GrN8jH6ngVQD2DxwR7RUIKBNTRMrgAi47Du3MNr3geHfh/EwCkEja5")
+        assert same(jpeg_thumb(many, 0), plain_thumb(many))
+        // 25 that go over the coefficients too often, which is up to the package
+        let deep = unpacked("eNr7f+P/OwY+x5T8pFSGFAYQ+H+bwZmBl5OLm4uDl5uLm4+Pl19YQVRYSEhYXUZOXEFP09BAT1NXx9jKy87YzM1cR9ch3NHNxy8oOMjILioxKiDBKzDI//8hBhEOBikGRRZnQQZfQYZIQQZvQYb/RxikGRiYmJgZGZAAKwsbEzM74/9bDHwszgy+DJEM3iBhb7Zyv1LGh1rXFmy6mToveaL7Un2pvZtmOq7sFb/Uoba4dOtPc2/lud6zlB2WxLIa3n1jtlB20ZQif51j90y+HFrSArRLUoABzSoGQUYBBSagTRyMzgyM9qwrDikkr5SzOg5WzMjIyMCMpJaRQUBQQRGuOEQ9xuW8cIc/n2w8ULkU2GwUwxkFBBUVDOHqnXnbupoyJyzUWLnRqTtmz0eIg5gZUTUJCDIaOsL1GL2ZFBaYuK0/2Yvjh06sutV/BrBVjGjaQC5TVEBoU5RUZv8s1Rf6dOqpDo2rl/RuWz902w/UKQv0E2pwMzIIGjoGCigmFsI1CwRGmMUpvp149OMERjafV4FTV1urr37lcWOLjPBPQ1uv49mh2z9dzX+M0/lCCmCjfEHhqdiqKaPUNbfiKu7QV4SrDlku4tw4eUqn735IeILMRlbPKChgiKTcecsaZRWBWrFTVvocivztkaDEJICemBgFGAwFFQId4bqM7DTefGidzBrcXKk1R9Vkz7Jm3JYlIixTjHK48ebc5WtVKRz72Phabr47uaDtxdSlTNusZTcDDZAHWYxqNaOgoWJg4kQBx4Uf4aYITAq6KbJHIlTh2PLN3TfWGnunZmuzsnZe3OD+luPg5hlnGJ3j5u0xnTKf8ZvQt3qciUqBCZKoIkEhfPbw0XkP5/TZY48OoC+gIQZSHOJR6aWjFiTHctjlRT3uGEGY7szHtj7zlqwi51GTp/UEIwWkwyipQqmJxfDEEzNX8QkJvyv3gUJHBhItqPFiKKiY6BgI16ho1CgufuddQoeHFru6c4bFhm2q7h6/poN1QxItA0qiVUwUcCyE6xbQWbJD1vfzkc/ea9mZZ3zqO22xzUe7bA1jKRt7kN3nNWJmpy+/XQ8yTEQA1b8MDA5gQ7xBYalOQEEIIQXOhBQYEVKgSEiBgPr/mwBpzFYe")
+        assert plain_thumb(deep) is .Some(_)
+        assert jpeg_thumb(deep, 0) is .None
+    }
+}
+
 /// Undo a row's filter byte by byte, as the PNG specification has it.
 fn unfilter_plainly(row: [u8], above: [u8], filter: u8, bpp: u64) -> Vec<u8> {
     let out: Vec<u8> = []
