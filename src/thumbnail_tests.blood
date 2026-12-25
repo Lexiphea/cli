@@ -118,19 +118,42 @@ test "a PNG's size needs only its start" {
         }
     }
     // The package allows only so many chunks
-    for n in [4095u64, 4096] {
+    for n in [4096u64, WALL_CAPS.max_chunks] {
         let chunks: Vec<(str, Vec<u8>)> = [("IHDR", grey())]
         for _ in 0..n { chunks.push(("tEXt", [])) }
         chunks.push(("IDAT", z.clone()))
-        assert starts_right(png_file(chunks), n == 4095)
+        assert starts_right(png_file(chunks), n == 4096)
     }
+}
+
+test "a PNG may come in many small chunks" {
+    let .Ok(file) = try image.png_encode(picture(90, 70)) else {
+        assert false
+        return
+    }
+    let want = png_thumb(file)
+    let z: Vec<u8> = []
+    let at: u64 = 8
+    while at < file.len() {
+        let len = big32(file, at).to_u64()
+        if file[at + 4..at + 8].eq(b"IDAT") { z.push_bytes(file[at + 8..at + 8 + len]) }
+        at += len + 12
+    }
+    let chunks: Vec<(str, Vec<u8>)> = [("IHDR", file[16..29].to_vec())]
+    // The package's limit without `max_chunks` is 4096
+    for _ in 0..5000u64 { chunks.push(("IDAT", [])) }
+    for b in z { chunks.push(("IDAT", [b])) }
+    chunks.push(("IEND", []))
+    let cut = png_file(chunks)
+    assert same(png_thumb(cut), want)
+    assert same(plain_thumb(cut), want)
 }
 
 test "other files are left to the package" {
     // It allows only so many blocks
     assert same(png_thumb(padded_png(4000)), plain_thumb(padded_png(4000)))
-    assert plain_thumb(padded_png(4100)) is .None
-    assert png_thumb(padded_png(4100)) is .None
+    assert plain_thumb(padded_png(WALL_CAPS.max_chunks + 4)) is .None
+    assert png_thumb(padded_png(WALL_CAPS.max_chunks + 4)) is .None
     assert png_thumb(b"P6\n1 1\n255\nabc") is .None
     assert png_thumb(b"GIF89a\x01\0\x01\0\0\0\0,\0\0\0\0\x01\0\x01\0\0") is .None
     assert read_markers(b"\xff\xd8\xff\xd9") is .None
