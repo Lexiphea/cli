@@ -32,7 +32,7 @@ pub fn run_record(c: Ctx, o: Opts) needs { Rec } fails { Stop } {
     }
     let state = "${c.p.c_state}/record"
     try {
-        if pids.is_empty() { record_start(c.p, o, state)? } else { record_stop(c.p, o.has("clipboard"), state, pids)? }
+        if pids.is_empty() { record_start(c.p, o, state)? } else { record_stop(c.p, state, pids)? }
     } catch { std.os.Errno { code } => fail Stop.Fail { msg: errno_text(code) }, s => fail s }
 }
 
@@ -290,7 +290,7 @@ fn local_timestamp() -> str needs { std.sys.Clock } fails { Stop } {
     "${d.year}${two(d.month.to_u64())}${two(d.day.to_u64())}_${two(t.time.hour.to_u64())}-${two(t.time.minute.to_u64())}-${two(t.time.second.to_u64())}"
 }
 
-fn record_stop(p: Paths, clipboard: bool, state: str, pids: Vec<i32>) needs { Rec } fails { std.os.Errno, Stop } {
+fn record_stop(p: Paths, state: str, pids: Vec<i32>) needs { Rec } fails { std.os.Errno, Stop } {
     let fds: Vec<i32> = []
     for pid in pids { fds.push(watch_pid(pid)) }
     for pid in pids { kill_pid(pid, 15) }
@@ -317,10 +317,6 @@ fn record_stop(p: Paths, clipboard: bool, state: str, pids: Vec<i32>) needs { Re
         e => fail e,
     }
     if started is .Some(id) { close_notification(id) }
-    if clipboard {
-        let uri = file_uri(canonical(path) ?? path)
-        let _ = run_input(["wl-copy", "--type", "text/uri-list"], "$uri\n", Spawn {})?
-    }
     saved_notification(path)?
 }
 

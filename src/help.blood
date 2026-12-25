@@ -93,7 +93,7 @@ options:
   -l, --log          print the shell log
   -k, --kill         kill the shell"#
 
-pub const HELP_RECORD: str = r#"usage: bygones record [-h] [-r [REGION]] [-w WINDOW] [-W WORKSPACE] [-s] [-p] [-c]
+pub const HELP_RECORD: str = r#"usage: bygones record [-h] [-r [REGION]] [-w WINDOW] [-W WORKSPACE] [-s] [-p]
 
 options:
   -h, --help            show this help message and exit
@@ -103,5 +103,4 @@ options:
   -W, --workspace WORKSPACE
                         record a workspace by name, even off screen
   -s, --sound           record audio
-  -p, --pause           pause/resume the recording
-  -c, --clipboard       copy recording path to clipboard"#
+  -p, --pause           pause/resume the recording"#
