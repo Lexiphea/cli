@@ -136,12 +136,14 @@ fn uncached(c_cache: str, hash: Result<str, std.os.Errno>) -> bool needs { std.o
 fn start_helper(wall: str) -> Option<(i32, i32)> needs { Work } {
     let pipe = std.sys.PipePair { read: -1, write: -1 }
     let _ = (try std.sys.ProcSys.pipe2(mut pipe, O_CLOEXEC)).ok()?
+    let me = Posix.getpid()
     let forked: Option<i32> = (try Posix.fork()).ok()
     if forked is .Some(0) {
         // Or a full pipe could block it for ever once the parent is gone
         std.os.close_quiet(std.os.from_raw(pipe.read))
-        // A process group of its own, to kill it with its forks
+        // A process group of its own, to kill it with its forks. Ctrl-C doesn't reach that
         let _ = try Posix.setsid()
+        die_with(me)
         // Short enough for the pipe to hold it all: at most 128x128 pixels
         let decoded: Option<Option<Rgb8>> = try decode_file(wall, true)
         if decoded is .Some(.Some(s)) {
@@ -155,6 +157,12 @@ fn start_helper(wall: str) -> Option<(i32, i32)> needs { Work } {
     if forked is .Some(pid) { return .Some((pid, pipe.read)) }
     std.os.close_quiet(std.os.from_raw(pipe.read))
     .None
+}
+
+/// Have the kernel kill this fork as soon as `parent`, the process that made it, is gone.
+fn die_with(parent: i32) needs { Posix, std.sys.ProcSys } {
+    let _ = try Posix.prctl(1, 9) // PR_SET_PDEATHSIG
+    if Posix.getppid() != parent { std.sys.ProcSys._exit(0) }
 }
 
 /// What the helper wrote, if it is complete.

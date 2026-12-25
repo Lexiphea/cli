@@ -1346,11 +1346,13 @@ fn jpeg_thumb(data: [u8], helpers: u64) -> Option<Rgb8> needs { Forks } {
 fn share(lanes: u64, jobs: u64, mut planes: Vec<Plane>, job: (u64, mut Vec<Plane>) -> bool) -> bool needs { Forks } {
     let pipes: Vec<i32> = []
     let done: Vec<bool> = Vec.filled(jobs, false)
+    let me = Posix.getpid()
     for lane in 1..lanes {
         let pipe = std.sys.PipePair { read: -1, write: -1 }
         if (try std.sys.ProcSys.pipe2(mut pipe, O_CLOEXEC)) is .Err(_) { break }
         let forked: Option<i32> = (try Posix.fork()).ok()
         if forked is .Some(0) {
+            die_with(me)
             std.os.close_quiet(std.os.from_raw(pipe.read))
             if job(lane, mut planes) {
                 let out: Vec<u8> = []

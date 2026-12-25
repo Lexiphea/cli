@@ -135,6 +135,34 @@ PY
 }
 check "a cached preview leaves no forks decoding" no_stray_forks
 
+# Ctrl-C must stop the helper and its forks as well, although they are in a group of their own.
+interrupted_preview() {
+    reset_sandbox
+    sandbox_run python3 -I - "$CLI" "$SB/walls/pair/current.jpg" "$SB/cache/bygones/wallpapers" << 'PY'
+import ctypes, os, shutil, signal, subprocess, sys, time
+ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER: adopt them
+signal.signal(signal.SIGINT, signal.SIG_DFL)  # Ignored in a background job
+shutil.rmtree(sys.argv[3])
+forks = 0
+for i in range(40):
+    os.utime(sys.argv[2])
+    p = subprocess.Popen([sys.argv[1], "wallpaper", "-p", sys.argv[2]], stdout=subprocess.DEVNULL)
+    time.sleep(0.002 + i % 10 / 1000)
+    p.send_signal(signal.SIGINT)
+    gone = time.perf_counter()
+    if p.wait() != -signal.SIGINT: continue
+    try:
+        while True:
+            forks += 1
+            status = os.wait()[1]
+            # Killed, or it noticed by itself right at its start. One that goes on dies of SIGPIPE at its end
+            if status not in (0, signal.SIGKILL) or time.perf_counter() - gone > 0.015: sys.exit("a fork went on")
+    except ChildProcessError: forks -= 1
+sys.exit(forks < 5)
+PY
+}
+check "Ctrl-C leaves no forks decoding" interrupted_preview
+
 reset_sandbox
 for _ in 1 2 3; do
     sandbox_run "$CLI" scheme set -n catppuccin -f mocha > /dev/null &
