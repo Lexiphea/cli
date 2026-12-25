@@ -4,8 +4,9 @@ namespace bygones
 const IMAGES: [str; 7] = ["jpg", "jpeg", "png", "webp", "tif", "tiff", "gif"]
 const VIDEOS: [str; 5] = ["mp4", "mkv", "webm", "mov", "avi"]
 
-/// The package allows 32 million pixels by default, just short of 8K
-const WALL_CAPS: image.Caps = image.Caps { max_pixels: 1 << 30 }
+/// The package allows 32 million pixels by default, just short of 8K, and 4096 chunks, but ffmpeg writes a PNG
+/// in chunks of 4 KB
+const WALL_CAPS: image.Caps = image.Caps { max_pixels: 1 << 30, max_chunks: 1 << 16 }
 
 fn has_ext(path: str, exts: [str]) -> bool {
     let leaf = std.path.file_name(path) ?? ""
