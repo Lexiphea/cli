@@ -153,6 +153,8 @@ fn targets(l: Look) -> Vec<Target> {
         target("Fuzzel", "fuzzel.ini", false, "$config/fuzzel/fuzzel.ini", ("", ""), ""),
         target("Nvtop", "nvtop.colors", true, "$config/nvtop/nvtop.colors", ("", ""), ""),
         target("Warp", "warp.yaml", true, "$data/warp-terminal/themes/bygones.yaml", ("warp_mode", warp), ""),
+        // T3 Code watches this folder, but skips symlinks
+        target("T3code", "t3code.json", true, "${l.p.home}/.t3/userdata/themes/bygones.json", ("mode", l.mode.to_owned()), ""),
     ]
 }
 
