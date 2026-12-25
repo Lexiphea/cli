@@ -1,5 +1,5 @@
 /// Google's HCT colour space (CAM16 hue and chroma, L* tone), ported from the material-colors crate
-/// 0.5.0 (see ../material-colors.LICENSE). Operations keep the crate's order and fused
+/// 0.5.0 (see material-colors.LICENSE). Operations keep the crate's order and fused
 /// multiply-adds, so that results round the same way.
 namespace bygones
 

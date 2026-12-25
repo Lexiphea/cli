@@ -196,4 +196,4 @@ tests/bench.sh                         # how long the usual commands take
 
 `png` and `jpeg_thumb` decode only the pixels a thumbnail needs. They leave any file they don't fully support, or
 that is damaged, to the `image` package. TIFFs decode through ffmpeg. `hct`, `material` and `quantize` are ported
-from the material-colors crate ([license](material-colors.LICENSE)).
+from the material-colors crate ([license](src/colour/material-colors.LICENSE)).

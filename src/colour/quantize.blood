@@ -1,5 +1,5 @@
 /// An image's 128 main colours: Wu's quantizer, refined by weighted k-means. Ported from the
-/// material-colors crate 0.5.0 (see ../material-colors.LICENSE).
+/// material-colors crate 0.5.0 (see material-colors.LICENSE).
 namespace bygones
 
 const COLOURS: u64 = 128

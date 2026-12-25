@@ -1,5 +1,5 @@
 /// Material dynamic colour at standard contrast on a phone, ported from the material-colors crate
-/// 0.5.0 (see ../material-colors.LICENSE). Expressive, vibrant, tonal spot and neutral follow the
+/// 0.5.0 (see material-colors.LICENSE). Expressive, vibrant, tonal spot and neutral follow the
 /// 2025 spec; the other variants the 2021 one.
 namespace bygones
 
