@@ -262,6 +262,64 @@ check "wallpaper -h prints help" eval 'exit_is 0 && stdout_has "usage: bygones w
 run --version
 check "--version" eval 'exit_is 0 && stdout_has "^bygones-cli 1"'
 
+# Of the changes made while a browser is still busy, one more refresh finds the last.
+chromium_burst() {
+    reset_sandbox
+    sandbox_run timeout -k 1 8 unshare --pid --fork --kill-child --mount-proc bash -eu -s -- "$CLI" <<'TEST'
+mount -t tmpfs tmpfs /etc
+policy=/etc/chromium/policies/managed/bygones.json
+mkdir -p "$(dirname $policy)" "$TMPDIR/browser"
+echo '{"theme": {"enableTerm": false}}' > "$XDG_CONFIG_HOME/bygones/cli.json"
+printf '#!/bin/sh\nshift\nexec "$@"\n' > "$TMPDIR/browser/sudo"
+cat > "$TMPDIR/browser/chromium" <<'SH'
+#!/bin/sh
+cat /etc/chromium/policies/managed/bygones.json > "$TMPDIR/saw.$$"
+echo >> "$TMPDIR/starts"
+until [ -e "$TMPDIR/release" ]; do sleep .01; done
+SH
+chmod +x "$TMPDIR"/browser/*
+export PATH="$TMPDIR/browser:$PATH"
+"$1" scheme set -n gruvbox -f hard
+until [[ -e $TMPDIR/starts ]]; do sleep .01; done
+for flavour in medium soft hard medium soft; do "$1" scheme set -f $flavour; done
+sleep .2
+[[ $(wc -l < "$TMPDIR/starts") == 1 ]]
+touch "$TMPDIR/release"
+while pgrep -f refresh-platform-policy > /dev/null; do sleep .01; done
+[[ $(wc -l < "$TMPDIR/starts") == 2 ]]
+cmp "$(ls -t "$TMPDIR"/saw.* | head -1)" $policy
+TEST
+}
+check "a burst of scheme changes starts one browser at a time, and the last colour wins" chromium_burst
+
+# If a window is opened meanwhile, the refresh becomes the browser. Later changes must not wait for it.
+chromium_stays() {
+    reset_sandbox
+    sandbox_run timeout -k 1 8 unshare --pid --fork --kill-child --mount-proc bash -eu -s -- "$CLI" <<'TEST'
+mount -t tmpfs tmpfs /etc
+policy=/etc/chromium/policies/managed/bygones.json
+mkdir -p "$(dirname $policy)" "$TMPDIR/browser"
+echo '{"theme": {"enableTerm": false}}' > "$XDG_CONFIG_HOME/bygones/cli.json"
+printf '#!/bin/sh\nshift\nexec "$@"\n' > "$TMPDIR/browser/sudo"
+cat > "$TMPDIR/browser/chromium" <<'SH'
+#!/bin/sh
+echo >> "$TMPDIR/starts"
+[ "$(wc -l < "$TMPDIR/starts")" != 1 ] || exec sleep 60
+SH
+chmod +x "$TMPDIR"/browser/*
+export PATH="$TMPDIR/browser:$PATH"
+"$1" scheme set -n gruvbox -f hard
+until [[ -e $TMPDIR/starts ]]; do sleep .01; done
+sleep 2.5
+for i in 2 3; do
+    "$1" scheme set -f $([[ $i == 2 ]] && echo soft || echo medium)
+    sleep .5
+    [[ $(wc -l < "$TMPDIR/starts") == $i ]]
+done
+TEST
+}
+check "a browser that stays open doesn't hold up later refreshes" chromium_stays
+
 # A browser that hangs until it is told to go on, with a private /etc for its policy.
 chromium_refresh() {
     reset_sandbox
