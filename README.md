@@ -17,7 +17,9 @@ sudo cp completions/bygones.fish /usr/share/fish/vendor_completions.d/bygones.fi
 
 The binary reads colour schemes and templates from `src/data` in this checkout. Keep `target/bygones` where `./build` puts it and symlink to it instead of moving it.
 
-In [Lexiphea/lexiphea-dotfiles](https://github.com/Lexiphea/lexiphea-dotfiles), `setup-dotfiles.sh` installs the packages, builds the binary, links it along with the fish completions, and installs the `post-merge` git hook. That hook rebuilds the binary after pulls that move this submodule.
+In [Lexiphea/lexiphea-dotfiles](https://github.com/Lexiphea/lexiphea-dotfiles), `setup-dotfiles.sh` installs the packages, builds the binary, links it along with the fish completions, and allows its `.envrc`.
+
+With [`direnv`](https://direnv.net), the `.envrc` runs `./build` when you enter this folder, and again at the next prompt after the code changes. Run `direnv allow` once to turn it on. After you pull the dotfiles, run `git submodule update` and enter this folder to rebuild.
 
 ### Dependencies
 
