@@ -10,6 +10,7 @@ Run `blood check` and `blood test` after edits (both auto-sync disk).
 - Output, exit codes, error text and cache files are used by the shells and by caches on disk, and a
   thumbnail's bytes name its scheme cache. Don't change them by accident.
 - `target/bygones` is the live binary (`~/.local/bin/bygones` links to it) and `./build` replaces it.
+  `.envrc` runs `./build` through direnv, so edits go live at the next prompt of a shell in this folder.
   Build experiments with `BLOOD_CC=$PWD/static-cc blood build -o target/new`, and test one with
   `CLI=$PWD/target/new` before `tests/test.sh` or `tests/compare.sh`.
 - Leave `XDG_CACHE_HOME` unset when building, or `package.lock` fails to verify.
