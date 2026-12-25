@@ -1,24 +1,12 @@
 # bygones-cli
 
-A fork of [caelestia-dots/cli](https://github.com/caelestia-dots/cli) in [Blood](https://blood-lang.org): the main
-control script for the desktop in [Lexiphea/lexiphea-dotfiles](https://github.com/Lexiphea/lexiphea-dotfiles), where
-it lives as a submodule. The command is `bygones`, with the same subcommands, config and templates.
+A fork of [caelestia-dots/cli](https://github.com/caelestia-dots/cli) written in [Blood](https://blood-lang.org). It builds the `bygones` command for the desktop in [Lexiphea/lexiphea-dotfiles](https://github.com/Lexiphea/lexiphea-dotfiles), where it is a git submodule.
 
-<details><summary id="dependencies">External dependencies</summary>
-
-- [`libnotify`](https://gitlab.gnome.org/GNOME/libnotify) - sending notifications
-- [`wl-clipboard`](https://github.com/bugaevc/wl-clipboard) - copying to clipboard
-- [`slurp`](https://github.com/emersion/slurp) - selecting a recording area
-- [`gpu-screen-recorder`](https://git.dec05eba.com/gpu-screen-recorder/about) - screen recording
-- `glib2` - closing notifications
-- [`ffmpeg`](https://ffmpeg.org) - video wallpaper detection and colour generation
-
-</details>
+`bygones` controls the shell, colour schemes, wallpapers, and screen recordings.
 
 ## Installation
 
-Install [`blood`](https://blood-lang.org) 0.0.19, `clang`, glibc's static libraries and the
-[dependencies](#dependencies), then build it and link the binary onto your `PATH`:
+Install [`blood`](https://blood-lang.org) 0.0.19, `clang`, glibc's static libraries, and the [runtime dependencies](#dependencies). Then clone the repository, build the binary, and link it onto your `PATH`:
 
 ```sh
 git clone https://github.com/Lexiphea/cli.git bygones-cli && cd bygones-cli
@@ -27,33 +15,36 @@ ln -s "$PWD/target/bygones" ~/.local/bin/bygones
 sudo cp completions/bygones.fish /usr/share/fish/vendor_completions.d/bygones.fish
 ```
 
-The binary reads its colour schemes and templates from `src/data` in this checkout, so keep it where it was built.
-In the dotfiles, `setup-dotfiles.sh` does all of this, and its git hook rebuilds the binary after pulls
-that move this submodule.
+The binary reads colour schemes and templates from `src/data` in this checkout. Keep `target/bygones` where `./build` puts it and symlink to it instead of moving it.
 
-### Additional steps
+In [Lexiphea/lexiphea-dotfiles](https://github.com/Lexiphea/lexiphea-dotfiles), `setup-dotfiles.sh` installs the packages, builds the binary, links it along with the fish completions, and installs the `post-merge` git hook. That hook rebuilds the binary after pulls that move this submodule.
 
-#### Auto folder colour theming
+### Dependencies
 
-For automatic Papirus folder icon colour syncing, you must have [`papirus-folders`](https://github.com/PapirusDevelopmentTeam/papirus-folders)
-installed, and `papirus-folders` must to be able to run with `sudo` without a password prompt.
+- [`libnotify`](https://gitlab.gnome.org/GNOME/libnotify) sends desktop notifications.
+- `glib2` closes notifications through `gdbus`.
+- [`slurp`](https://github.com/emersion/slurp) selects a recording region.
+- [`gpu-screen-recorder`](https://git.dec05eba.com/gpu-screen-recorder/about) records the screen.
+- [`ffmpeg`](https://ffmpeg.org) extracts video wallpaper frames and decodes TIFF images.
 
-You can allow this by creating a sudoers file:
+### Optional theming
+
+#### Papirus folder icons
+
+To sync Papirus folder icon colours with the active scheme, install [`papirus-folders`](https://github.com/PapirusDevelopmentTeam/papirus-folders) and allow it to run with `sudo` without a password prompt:
 
 ```sh
 echo "$USER ALL=(ALL) NOPASSWD: $(which papirus-folders)" | sudo tee /etc/sudoers.d/papirus-folders
 sudo chmod 440 /etc/sudoers.d/papirus-folders
 ```
 
-#### Chromium-based browser theming
+#### Chromium-based browsers
 
-For live Chromium-based browser theming, the CLI must be allowed to create certain directories in `/etc`
-and write to them via `sudo` without a password prompt.
+To theme Chromium, Brave, or Chrome live, allow `bygones` to create managed policy directories in `/etc` and write `bygones.json` with `sudo` without a password prompt.
 
-You can allow this by creating a sudoers file:
+In Fish:
 
 ```fish
-# Fish shell
 for dir in /etc/chromium/policies/managed /etc/brave/policies/managed /etc/opt/chrome/policies/managed
     echo "$USER ALL=(ALL) NOPASSWD: $(which mkdir) -p $dir" | sudo tee -a /etc/sudoers.d/bygones-chromium
     echo "$USER ALL=(ALL) NOPASSWD: $(which tee) $dir/bygones.json" | sudo tee -a /etc/sudoers.d/bygones-chromium
@@ -61,8 +52,9 @@ end
 sudo chmod 440 /etc/sudoers.d/bygones-chromium
 ```
 
+In Bash or POSIX sh:
+
 ```sh
-# Bash/other shells
 for dir in /etc/chromium/policies/managed /etc/brave/policies/managed /etc/opt/chrome/policies/managed; do
     echo "$USER ALL=(ALL) NOPASSWD: $(which mkdir) -p $dir" | sudo tee -a /etc/sudoers.d/bygones-chromium
     echo "$USER ALL=(ALL) NOPASSWD: $(which tee) $dir/bygones.json" | sudo tee -a /etc/sudoers.d/bygones-chromium
@@ -70,9 +62,9 @@ done
 sudo chmod 440 /etc/sudoers.d/bygones-chromium
 ```
 
-#### T3 Code theming
+#### T3 Code
 
-The CLI writes a T3 Code theme for this machine. Select it once, and T3 Code then follows every scheme change:
+`bygones` writes a T3 Code theme for this machine. Select it once so T3 Code follows later scheme changes:
 
 ```sh
 t3 theme set bygones
@@ -80,10 +72,9 @@ t3 theme set bygones
 
 ## Usage
 
-All subcommands/options can be explored via the help flag.
+Run `bygones -h` or `bygones <subcommand> -h` to see all options.
 
 ```
-$ bygones -h
 usage: bygones [-h] [-v] COMMAND ...
 
 Powered by Blood
@@ -105,56 +96,23 @@ subcommands:
 
 ### Wallpaper previews
 
-Pass several paths to `-p` to preview them in one process. This example previews
-all JPEGs with a `.jpg` extension in the wallpaper directory.
+Pass multiple paths to `-p` to preview them in one process. This command previews every `.jpg` file in the wallpaper directory:
 
 ```sh
 bygones wallpaper -p ~/Pictures/Wallpapers/*.jpg
 ```
 
-The CLI reads the current scheme once and prints one JSON object per path in order.
-Use `-N` to keep the current mode and variant for every preview. If a path fails, the
-CLI prints the successful results before it and exits with an error. With no paths,
-`-p` still previews the current wallpaper.
+`bygones` reads the current scheme once and prints one JSON object per path in argument order. Pass `-N` to keep the current mode and variant for every preview. If a path fails, `bygones` prints the results for earlier paths and exits with an error. With no paths, `-p` previews the current wallpaper.
 
 ### Screen recording
 
-For monitor and region captures, `bygones record` returns once it launches the
-recorder and saves the start notification ID. A background process watches for
-startup failures for one second and reports them by notification. The first frame
-may still be pending when the command returns. Window and workspace captures
-also wait for the portal picker to read and remove the target request. If the
-request remains, the CLI cleans it up after one second or when the recorder exits.
+When starting a monitor or region capture, `bygones record` returns once it launches the recorder and saves the start notification ID. A background process watches for startup failures for one second and reports them by notification. The first frame may still be pending when the command returns. Window and workspace captures also wait for the portal picker to read and remove the target request. If the request remains, `bygones` removes it after one second or when the recorder exits.
 
-When stopping a recording, `bygones record` waits for the recorder to finish writing,
-saves the file and waits for the desktop to accept the notification. You can start a
-new recording while the previous notification is still visible. Watch, Open and Delete
-run in the background, so later action failures cannot change the command's exit status.
+When stopping a recording, `bygones record` waits for the recorder to finish writing, saves the file, and waits for the desktop to accept the notification. You can start a new recording while the previous notification is still visible. Watch, Open, and Delete run in the background, so later action failures cannot change the exit status.
 
-### User templates
+## Configuration
 
-Custom user templates can be defined in `~/.config/bygones/templates/`.
-
-#### Template syntax
-
-`{{ <color>.<format> }}`
-
-- `<color>` is a theme color role derived from the Material You color system (e.g. `primary`, `secondary`, `background`)
-- `<format>` is the output format: `hex`, `rgb`, `hsl`, or a single channel (`red`, `green`, `blue`, `hue`, `saturation`, `lightness`)
-
-#### Examples
-
-- `{{ primary.hex }}` outputs `3f4ba2`
-- `{{ primary.rgb }}` outputs `rgb(193, 132, 207)`
-- `{{ primary.red }}` outputs `193`
-- `{{ primary.hsl }}` outputs `hsl(268,41%,66%)`
-- `{{ primary.hue }}` outputs `268`
-
-Output files are written to `~/.local/state/bygones/theme/`. You can symlink them to your desired locations.
-
-## Configuring
-
-All configuration options are in `~/.config/bygones/cli.json`.
+Configure `bygones` in `~/.config/bygones/cli.json`.
 
 <details><summary>Example configuration</summary>
 
@@ -194,15 +152,42 @@ All configuration options are in `~/.config/bygones/cli.json`.
 
 </details>
 
+### User templates
+
+Put custom templates in `~/.config/bygones/templates/`. `bygones` writes the rendered files to `~/.local/state/bygones/theme/`. You can symlink those files wherever you need them.
+
+Templates support `{{ <colour>.<format> }}` and `{{ mode }}`:
+
+- `<colour>` is a Material You colour role from the active scheme, such as `primary`, `secondary`, or `background`.
+- `<format>` is `hex`, `hexalpha`, `rgb`, `rgbalpha`, `hsl`, or a single channel: `red`, `green`, `blue`, `hue`, `saturation`, or `lightness`.
+- `{{ mode }}` expands to `dark` or `light`.
+
+Examples:
+
+- `{{ primary.hex }}` outputs `c184cf`
+- `{{ primary.rgb }}` outputs `rgb(193,132,207)`
+- `{{ primary.red }}` outputs `193`
+- `{{ primary.hsl }}` outputs `hsl(289,44%,66%)`
+- `{{ primary.hue }}` outputs `289`
+
 ## Development
+
+Run checks, tests, and benchmarks from the repository root:
 
 ```sh
 blood check && blood test
-tests/test.sh                          # the binary itself, in a sandbox
-OLD=target/before tests/compare.sh     # same output, files and commands as an earlier build? -c: empty caches
-tests/bench.sh                         # how long the usual commands take
+tests/test.sh
+OLD=target/before tests/compare.sh
+OLD=target/before tests/compare.sh -c
+tests/bench.sh
 ```
 
-`png` and `jpeg_thumb` decode only the pixels a thumbnail needs. They leave any file they don't fully support, or
-that is damaged, to the `image` package. TIFFs decode through ffmpeg. `hct`, `material` and `quantize` are ported
-from the material-colors crate ([license](src/colour/material-colors.LICENSE)).
+- `tests/test.sh` runs end-to-end checks on the binary inside a sandbox.
+- `tests/compare.sh` checks that stdout, stderr, exit codes, files, and external commands match an earlier build. Pass `-c` to start with empty caches.
+- `tests/bench.sh` measures median run times for common commands.
+
+### Implementation notes
+
+- `png` and `jpeg_thumb` decode only the pixels a thumbnail needs. They return `.None` for unsupported or damaged files so the `image` package decodes them or reports the error.
+- `ffmpeg` decodes TIFF images and video wallpaper frames.
+- `hct`, `material`, and `quantize` are ported from the `material-colors` crate. See [src/colour/material-colors.LICENSE](src/colour/material-colors.LICENSE).
