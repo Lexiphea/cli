@@ -2,4 +2,4 @@
 # The C compiler for `blood build`, but linking statically (needs glibc's libc.a and libm.a).
 # Starting is quicker without the dynamic loader.
 for a; do [ "$a" != -c ] || exec clang "$@"; done
-exec clang "$@" -static -no-pie
+exec clang "$@" -static
