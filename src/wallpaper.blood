@@ -93,7 +93,11 @@ fn hash_and_decode(c_cache: str, wall: str, memo: Memo, video: Option<Track>, al
     let .Some((pid, fd)) = start_helper(wall) else { return hash_then_decode(c_cache, wall, memo)? }
     let hash = try hash_and_save(wall, memo)
     let small: Option<Rgb8> = .None
-    if uncached(c_cache, hash) { small = helper_pixels(fd) } else { let _ = std.sys.ProcSys.kill(pid, 9) }
+    if uncached(c_cache, hash) { small = helper_pixels(fd) } else {
+        // Its forks too, or they keep our output open. It may not lead a group yet, but then it has none.
+        kill_pid(pid, 9)
+        kill_pid(-pid, 9)
+    }
     std.os.close_quiet(std.os.from_raw(fd))
     let status = std.sys.SpawnStatus { value: 0 }
     while (try std.sys.ProcSys.wait(pid, mut status, 0)) is .Err(e) && e.code == std.os.EINTR {}
@@ -135,6 +139,8 @@ fn start_helper(wall: str) -> Option<(i32, i32)> needs { Work } {
     if forked is .Some(0) {
         // Or a full pipe could block it for ever once the parent is gone
         std.os.close_quiet(std.os.from_raw(pipe.read))
+        // A process group of its own, to kill it with its forks
+        let _ = try Posix.setsid()
         // Short enough for the pipe to hold it all: at most 128x128 pixels
         let decoded: Option<Option<Rgb8>> = try decode_file(wall, true)
         if decoded is .Some(.Some(s)) {

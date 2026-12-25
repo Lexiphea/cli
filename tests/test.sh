@@ -115,6 +115,26 @@ run wallpaper -p "$SB/media/tiny.png"
 check "a retargeted link previews the new file" \
     eval 'exit_is 0 && cmp -s "$ROOT/stdout" "$ROOT/retargeted" && ! cmp -s "$ROOT/preview" "$ROOT/retargeted"'
 
+# A copy of a cached wallpaper has no digest yet, so a helper starts to decode it. Once the digest is known,
+# the helper's forks must be killed too, or they keep stdout open. One may finish first, so try a few times.
+no_stray_forks() {
+    reset_sandbox
+    sandbox_run python3 -I - "$CLI" "$SB/walls/pair/current.jpg" << 'PY'
+import ctypes, os, subprocess, sys
+ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER: adopt them
+for _ in range(5):
+    os.utime(sys.argv[2])
+    if subprocess.run([sys.argv[1], "wallpaper", "-p", sys.argv[2]], stdout=subprocess.DEVNULL).returncode != 0: break
+    finished = False
+    try:
+        while True: finished |= os.wait()[1] == 0
+    except ChildProcessError: pass
+    if not finished: sys.exit(0)
+sys.exit(1)
+PY
+}
+check "a cached preview leaves no forks decoding" no_stray_forks
+
 reset_sandbox
 for _ in 1 2 3; do
     sandbox_run "$CLI" scheme set -n catppuccin -f mocha > /dev/null &
