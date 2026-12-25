@@ -2,6 +2,6 @@ Package {
     name: "bygones-cli"
     version: "1.1.3"
     entry: "bygones.main"
-    ffi: Ffi { symbols: ["fork", "setsid", "dup2", "daemon", "pidfd_open", "mallopt", "fcntl"] }
+    ffi: Ffi { symbols: ["fork", "setsid", "dup2", "daemon", "pidfd_open", "mallopt", "fcntl", "prctl", "getpid", "getppid"] }
     deps: [Dep { name: "image", source: .Blood }]
 }
