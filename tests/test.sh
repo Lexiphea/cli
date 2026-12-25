@@ -204,6 +204,33 @@ check "wallpaper -h prints help" eval 'exit_is 0 && stdout_has "usage: bygones w
 run --version
 check "--version" eval 'exit_is 0 && stdout_has "^bygones-cli 1"'
 
+# A browser that hangs until it is told to go on, with a private /etc for its policy.
+chromium_refresh() {
+    reset_sandbox
+    sandbox_run timeout -k 1 5 unshare --pid --fork --kill-child --mount-proc bash -eu -s -- "$CLI" <<'TEST'
+mount -t tmpfs tmpfs /etc
+mkdir -p /etc/chromium/policies/managed "$TMPDIR/browser"
+echo '{}' > "$XDG_CONFIG_HOME/bygones/cli.json"
+mkfifo "$TMPDIR/release" "$TMPDIR/refreshed"
+cat > "$TMPDIR/browser/chromium" <<'SH'
+#!/bin/sh
+read -r _ < "$TMPDIR/release"
+echo "$*" > "$TMPDIR/refreshed"
+SH
+chmod +x "$TMPDIR/browser/chromium"
+export PATH="$TMPDIR/browser:$PATH"
+# Neither the captured output nor the theme lock may stay with the browser
+output=$("$1" scheme set -n gruvbox -f hard 2>&1)
+[[ -z $output ]]
+"$1" scheme set -n catppuccin -f mocha
+[[ $(grep -c '^sudo -n tee /etc/chromium/' "$SHIM_LOG") == 2 ]]
+echo go > "$TMPDIR/release"
+read -r args < "$TMPDIR/refreshed"
+[[ $args == "--refresh-platform-policy --no-startup-window" ]]
+TEST
+}
+check "a hanging browser holds up neither this scheme change nor the next" chromium_refresh
+
 # A private PID namespace keeps the recorder lookup away from real processes.
 record_start() {
     sandbox_run timeout -k 1 5 unshare --pid --fork --kill-child --mount-proc bash -eu -s -- "$CLI" <<'TEST'
