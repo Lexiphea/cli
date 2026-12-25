@@ -563,11 +563,12 @@ pub fn print_colours(mut c: Ctx, first: str, more: Vec<str>, no_smart: bool) nee
         return
     }
     let next = std.sync.Atomic.new(0u64)
-    // A worker for every two CPU threads, each claiming the next path as it finishes one. Most PNGs and JPEGs
-    // take less than 5 MB each to decode, but ffmpeg and the image package's decoders up to 70 MB, so at most 8
-    // do those at once.
-    let most = (std.os.cpu_count() + 1) / 2
-    let turns = std.sync.Semaphore.new(std.num.min(most, 8))
+    // A worker for every CPU thread up to 8, or for every two if that is more, each claiming the next path as it
+    // finishes one. Most PNGs and JPEGs take less than 5 MB each to decode, but ffmpeg and the image package's
+    // decoders up to 70 MB, so at most half as many as there are threads, and 8, do those at once.
+    let half = (std.os.cpu_count() + 1) / 2
+    let most = std.num.max(half, std.num.min(std.os.cpu_count(), 8))
+    let turns = std.sync.Semaphore.new(std.num.min(half, 8))
     let workers: Vec<u64> = Vec.filled(std.num.min(walls.len(), most), 0)
     let lanes = std.tasks.par_map_dynamic(workers, 1, { _ => preview_lane(c.p.c_cache, c.cur, walls, no_smart, next, turns) })
     let done: Vec<(u64, Result<str, Stop>)> = []
