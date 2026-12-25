@@ -292,6 +292,8 @@ fn record_stop(p: Paths, clipboard: bool, state: str, pids: Vec<i32>) needs { Re
     // Wait for every recorder to finish writing before moving the file
     for i in 0..pids.len() { wait_gone(pids[i], fds[i]) }
 
+    // Another recording can start while this one is copied, and replace the ID
+    let started = read_opt("$state/notifid.txt")
     let dir = recordings_dir(p)
     std.os.mkdir_all(dir)?
     let stamp = local_timestamp()?
@@ -309,7 +311,7 @@ fn record_stop(p: Paths, clipboard: bool, state: str, pids: Vec<i32>) needs { Re
         }
         e => fail e,
     }
-    if read_opt("$state/notifid.txt") is .Some(id) { close_notification(id) }
+    if started is .Some(id) { close_notification(id) }
     if clipboard {
         let uri = file_uri(canonical(path) ?? path)
         let _ = run_input(["wl-copy", "--type", "text/uri-list"], "$uri\n", Spawn {})?

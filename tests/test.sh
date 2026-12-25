@@ -324,9 +324,11 @@ state="$XDG_STATE_HOME/bygones/record"
 mkdir -p "$state" "$BYGONES_RECORDINGS_DIR"
 mount -t tmpfs tmpfs "$BYGONES_RECORDINGS_DIR"
 printf '#!/bin/sh\necho 42\n' > "$TMPDIR/notify-send"
-chmod +x "$TMPDIR/notify-send"
+printf '#!/bin/sh\nfor id; do :; done; echo "$id" >> "$TMPDIR/closed"\n' > "$TMPDIR/gdbus"
+chmod +x "$TMPDIR/notify-send" "$TMPDIR/gdbus"
 mkfifo "$TMPDIR/ready"
 truncate -s 300M "$state/recording.mp4"
+echo 1 > "$state/notifid.txt"
 bash -c 'exec -a gpu-screen-recorder bash -c "$1"' _ '
     trap "exit 0" TERM
     echo ready > "$TMPDIR/ready"
@@ -336,7 +338,10 @@ read -r _ < "$TMPDIR/ready"
 "$1" record &
 until [[ $(ls -A "$BYGONES_RECORDINGS_DIR") ]]; do :; done
 echo second > "$state/recording.mp4"
+echo 2 > "$state/notifid.txt"
 wait $!
+# Only the first recording's notification is closed
+[[ $(cat "$TMPDIR/closed") == 1 ]]
 files=("$BYGONES_RECORDINGS_DIR"/*.mp4)
 [[ $(stat -c %s "${files[0]}") == $((300 << 20)) && $(cat "$state/recording.mp4") == second ]]
 [[ $(ls "$state"/*.mp4) == "$state/recording.mp4" ]]
