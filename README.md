@@ -70,6 +70,14 @@ done
 sudo chmod 440 /etc/sudoers.d/bygones-chromium
 ```
 
+#### T3 Code theming
+
+The CLI writes a T3 Code theme for this machine. Select it once, and T3 Code then follows every scheme change:
+
+```sh
+t3 theme set bygones
+```
+
 ## Usage
 
 All subcommands/options can be explored via the help flag.
@@ -174,6 +182,7 @@ All configuration options are in `~/.config/bygones/cli.json`.
         "enableWarp": true,
         "enableChromium": true,
         "enableZed": true,
+        "enableT3code": true,
         "enableCava": true,
         "iconTheme": "Papirus-Dark",
         "iconThemeLight": "Papirus-Light",
