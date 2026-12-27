@@ -552,7 +552,7 @@ check "a recording that starts while the last one is copied loses neither" recor
 # Block the notification action on a FIFO until the foreground command has exited.
 record_stop() {
     reset_sandbox
-    sandbox_run timeout -k 1 5 unshare --pid --fork --kill-child --mount-proc bash -eu -s -- "$CLI" <<'TEST'
+    sandbox_run timeout -k 1 5 unshare --pid --fork --kill-child --mount-proc bash -eu -s -- "$CLI" "$@" <<'TEST'
 export PATH="$TMPDIR:$PATH"
 export BYGONES_RECORDINGS_DIR="$TMPDIR/saved videos"
 export RECORDING="$XDG_STATE_HOME/bygones/record/recording.mp4"
@@ -575,15 +575,21 @@ bash -c 'exec -a gpu-screen-recorder bash -c "$1"' _ '
     while :; do sleep 0.01; done
 ' &
 read -r _ < "$TMPDIR/ready"
-"$1" record
+"$1" record "${@:2}"
 files=("$BYGONES_RECORDINGS_DIR"/*.mp4)
 [[ $(cat "${files[0]}") == complete ]]
+expected=
+if [[ ${2:-} == --clipboard ]]; then
+    printf -v expected 'wl-copy --type text/uri-list <<< %q' "file://${files[0]// /%20}"$'\n'
+fi
+[[ $(grep '^wl-copy ' "$SHIM_LOG") == "$expected" ]]
 echo watch > "$TMPDIR/action"
 read -r opened < "$TMPDIR/opened"
 [[ $opened == "${files[0]}" ]]
 TEST
 }
 check "record waits for file finalization and handles Watch after returning" record_stop
+check "record --clipboard copies the saved file URI on stop" record_stop --clipboard
 
 # No notification service, or one that never answers. $1: missing, or stuck at the start or at the stop.
 record_silently() {

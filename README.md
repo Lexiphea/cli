@@ -112,6 +112,8 @@ When starting a monitor or region capture, `bygones record` returns once it laun
 
 When stopping a recording, `bygones record` waits for the recorder to finish writing, saves the file, and waits for the desktop to accept the notification. You can start a new recording while the previous notification is still visible. Watch, Open, and Delete run in the background, so later action failures cannot change the exit status.
 
+To copy the saved recording's file URI to the clipboard, stop with `bygones record -c` or `bygones record --clipboard`. Only this option needs `wl-copy` from `wl-clipboard`.
+
 ## Configuration
 
 Configure `bygones` in `~/.config/bygones/cli.json`.

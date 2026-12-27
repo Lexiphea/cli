@@ -219,7 +219,7 @@ rec_region() { mkdir "$SB/fake" && echo 300x200+10+20 > "$SB/fake/region"; }
 rec_args() { echo '{"record": {"extraArgs": ["-k", "hevc"]}}' > "$SB/config/bygones/cli.json"; }
 rec_bad_args() { echo '{"record": {"extraArgs": ["-k", 3]}}' > "$SB/config/bygones/cli.json"; }
 rec_bad_section() { echo '{"record": 3}' > "$SB/config/bygones/cli.json"; }
-for a in "" -s -r "-r 320x240+0+0" "-r nope" "-r 1x1+-5+-5" "-w 0x2a" "-W demo -s" "-W demo -r 1x1+0+0" -p "-p -s" "x" -w; do
+for a in "" -s -c -r "-r 320x240+0+0" "-r nope" "-r 1x1+-5+-5" "-w 0x2a" "-W demo -s" "-W demo -r 1x1+0+0" -p "-p -s" "-p -c" "x" -w; do
     # shellcheck disable=SC2086
     case_ "record $a" record $a
 done
@@ -244,6 +244,7 @@ watch_it() { act watch; }
 open_it() { act open; }
 delete_it() { act delete; }
 case_ "record, stop" record
+case_ "record -c, stop" record -c
 for s in watch_it open_it delete_it; do SETUP=$s case_ "record, stop and $s" record; done
 
 echo "total $pass $fail"
