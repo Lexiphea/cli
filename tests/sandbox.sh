@@ -24,7 +24,7 @@ write_shims() {
 #!/bin/bash
 n=${0##*/}
 line="$n$(printf ' %q' "$@")"
-if [[ $n == dconf || ($n == sudo && $2 == tee) ]]; then
+if [[ $n == dconf || $n == wl-copy || ($n == sudo && $2 == tee) ]]; then
     in=$(cat; echo .)
     line+=" <<< $(printf "%q" "${in%.}")"
 fi
@@ -35,7 +35,7 @@ esac
 exit 0
 EOF
     chmod +x "$BIN/_shim"
-    for c in dconf killall notify-send sudo papirus-folders ffmpeg chromium; do
+    for c in dconf killall notify-send sudo papirus-folders ffmpeg chromium wl-copy; do
         ln -s _shim "$BIN/$c"
     done
 }
