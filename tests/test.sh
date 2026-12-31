@@ -35,7 +35,7 @@ bg = json.load(open(sys.argv[1]))["colours"]["background"]
 sys.exit(re.search(r'background = "(\w+)"', open(sys.argv[2]).read()).group(1) != bg)
 PY
 }
-scheme_is() { [[ $(python3 -I -c 'import json, sys; s = json.load(open(sys.argv[1])); print(s["name"], s["variant"])' "$state/scheme/scheme.json") == "$1" ]]; }
+scheme_is() { [[ $(python3 -I -c 'import json, sys; s = json.load(open(sys.argv[1])); print(s["name"], s["flavour"], s["mode"], s["variant"])' "$state/scheme/scheme.json") == "$1" ]]; }
 
 reset_sandbox
 run wallpaper -f "$SB/media/fresh.png"
@@ -46,7 +46,6 @@ run wallpaper -f "$SB/media/fresh.png"
 check "warm wallpaper -f" eval 'exit_is 0 && consistent'
 
 reset_sandbox
-run scheme set -n dynamic
 old=$(wall_cache "$WALLS/b-139.jpg")/thumbnail.jpg
 ln -sf "$old" "$state/wallpaper/thumbnail.jpg"
 cp "$old" "$ROOT/old-thumbnail"
@@ -60,9 +59,64 @@ run scheme set -m "$mode"
 check "a dynamic scheme's mode still changes after the cache is cleared" \
     eval 'exit_is 0 && grep -q "\"name\": \"dynamic\".*\"mode\": \"$mode\"" "$state/scheme/scheme.json" && consistent'
 
+write_scheme() { # name, flavour, mode, variant
+    printf '{"name": "%s", "flavour": "%s", "mode": "%s", "variant": "%s", "colours": {"background": "123456"}}' "$@" > "$state/scheme/scheme.json"
+}
 reset_sandbox
-run scheme set -v expressive
-check "uncached variant: colours generated, then applied" eval 'exit_is 0 && scheme_is "dynamic expressive" && consistent'
+write_scheme dynamic default dark tonalspot
+rm -rf "$SB/cache/bygones/schemes"
+run scheme set -m light
+check "uncached mode: colours generated, then applied" eval 'exit_is 0 && scheme_is "dynamic default light tonalspot" && consistent'
+
+# An older version may have left a fixed scheme, or a flavour or variant that can't be picked any more
+background() { python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["colours"]["background"])' "$state/scheme/scheme.json"; }
+for wall in "a wallpaper" "no wallpaper"; do
+    for old in "gruvbox hard dark tonalspot" "dynamic hard dark tonalspot" "dynamic default dark vibrant"; do
+        for mode in dark light; do
+            reset_sandbox
+            [[ $wall == a* ]] || rm -r "$state/wallpaper"
+            # shellcheck disable=SC2086
+            write_scheme $old
+            run scheme get -n
+            check "$old, $wall: scheme get still works" eval 'exit_is 0 && stdout_has "^${old%% *}$" && [[ $(background) == 123456 ]]'
+            run scheme set --notify -m $mode
+            check "$old, $wall: -m $mode moves to dynamic colours" \
+                eval 'exit_is 0 && scheme_is "dynamic default $mode tonalspot" && [[ $(background) != 123456 ]] && consistent && ! grep -q ^notify-send "$LOG"'
+        done
+    done
+    reset_sandbox
+    [[ $wall == a* ]] || rm -r "$state/wallpaper"
+    write_scheme gruvbox hard dark tonalspot
+    run wallpaper -N -p "$SB/media/fresh.png"
+    check "a fixed scheme, $wall: a preview is dynamic and changes nothing" \
+        eval 'exit_is 0 && stdout_has "\"name\": \"dynamic\", \"flavour\": \"default\"" && [[ $(background) == 123456 ]]'
+    run wallpaper -N -f "$SB/media/fresh.png"
+    check "a fixed scheme, $wall: wallpaper -f moves to dynamic colours" \
+        eval 'exit_is 0 && scheme_is "dynamic default dark tonalspot" && [[ $(background) != 123456 ]] && consistent'
+    for text in "" '{"name": 3}'; do
+        reset_sandbox
+        [[ $wall == a* ]] || rm -r "$state/wallpaper"
+        write_scheme dynamic default light tonalspot
+        run scheme set -m dark
+        want=$(background)
+        if [[ $text ]]; then echo "$text" > "$state/scheme/scheme.json"; else rm "$state/scheme/scheme.json"; fi
+        run scheme get -m
+        check "scheme.json ${text:-missing}, $wall: dark colours" \
+            eval 'exit_is 0 && stdout_has "^dark$" && scheme_is "dynamic default dark tonalspot" && [[ $(background) == "$want" ]]'
+    done
+done
+reset_sandbox
+write_scheme dynamic default dark tonalspot
+echo broken > "$state/wallpaper/thumbnail.jpg"
+run scheme set --notify -m light
+check "scheme set --notify reports a failure" eval 'exit_is 1 && grep -q "^notify-send .*-u critical" "$LOG"'
+for args in "-n gruvbox" "-f hard" "-v vibrant" -r; do
+    # shellcheck disable=SC2086
+    run scheme set $args
+    check "scheme set $args: usage error" exit_is 2
+done
+run scheme list
+check "scheme list: usage error" exit_is 2
 
 reset_sandbox
 run wallpaper -p "$SB/media/anim.gif"
@@ -165,8 +219,8 @@ check "Ctrl-C leaves no forks decoding" interrupted_preview
 
 reset_sandbox
 for _ in 1 2 3; do
-    sandbox_run "$CLI" scheme set -n catppuccin -f mocha > /dev/null &
-    sandbox_run "$CLI" scheme set -n gruvbox -f hard > /dev/null &
+    sandbox_run "$CLI" scheme set -m dark > /dev/null &
+    sandbox_run "$CLI" scheme set -m light > /dev/null &
     wait
     consistent || break
 done
@@ -281,8 +335,8 @@ run wallpaper -p "$SB/media/10-bit.mkv"
 check "a video with 10 bits per colour gives a preview" eval 'exit_is 0 && stdout_has "\"name\": \"dynamic\""'
 
 reset_sandbox
-run scheme set --nam nord
-check "abbreviated option: usage error" eval 'exit_is 2 && grep -q "unrecognized arguments: --nam" "$ROOT/stderr"'
+run scheme set --mod dark
+check "abbreviated option: usage error" eval 'exit_is 2 && grep -q "unrecognized arguments: --mod" "$ROOT/stderr"'
 run wallpaper -f
 check "missing value: usage error" eval 'exit_is 2 && grep -q "expected one argument" "$ROOT/stderr"'
 run wallpaper -h
@@ -307,9 +361,9 @@ until [ -e "$TMPDIR/release" ]; do sleep .01; done
 SH
 chmod +x "$TMPDIR"/browser/*
 export PATH="$TMPDIR/browser:$PATH"
-"$1" scheme set -n gruvbox -f hard
+"$1" scheme set -m light
 until [[ -e $TMPDIR/starts ]]; do sleep .01; done
-for flavour in medium soft hard medium soft; do "$1" scheme set -f $flavour; done
+for mode in dark light dark light dark; do "$1" scheme set -m $mode; done
 sleep .2
 [[ $(wc -l < "$TMPDIR/starts") == 1 ]]
 touch "$TMPDIR/release"
@@ -336,11 +390,11 @@ echo >> "$TMPDIR/starts"
 SH
 chmod +x "$TMPDIR"/browser/*
 export PATH="$TMPDIR/browser:$PATH"
-"$1" scheme set -n gruvbox -f hard
+"$1" scheme set -m light
 until [[ -e $TMPDIR/starts ]]; do sleep .01; done
 sleep 2.5
 for i in 2 3; do
-    "$1" scheme set -f $([[ $i == 2 ]] && echo soft || echo medium)
+    "$1" scheme set -m $([[ $i == 2 ]] && echo dark || echo light)
     sleep .5
     [[ $(wc -l < "$TMPDIR/starts") == $i ]]
 done
@@ -364,9 +418,9 @@ SH
 chmod +x "$TMPDIR/browser/chromium"
 export PATH="$TMPDIR/browser:$PATH"
 # Neither the captured output nor the theme lock may stay with the browser
-output=$("$1" scheme set -n gruvbox -f hard 2>&1)
+output=$("$1" scheme set -m light 2>&1)
 [[ -z $output ]]
-"$1" scheme set -n catppuccin -f mocha
+"$1" scheme set -m dark
 [[ $(grep -c '^sudo -n tee /etc/chromium/' "$SHIM_LOG") == 2 ]]
 echo go > "$TMPDIR/release"
 read -r args < "$TMPDIR/refreshed"
@@ -390,17 +444,17 @@ home() {
 # A hook can take as long as it likes, but not the lock
 hook() (
     home hook ', "postHook": "touch $XDG_STATE_HOME/hooked; exec sleep 60"'
-    "$1" scheme set -n gruvbox -f hard &
+    "$1" scheme set -m light &
     until [[ -e $XDG_STATE_HOME/hooked ]]; do sleep .01; done
     home hook ''
-    timeout 2 "$1" scheme set -n catppuccin -f mocha
+    timeout 2 "$1" scheme set -m dark
     kill -0 $!
 )
 dconf() (
     home dconf ''
-    PATH="$TMPDIR/stuck:$PATH" "$1" scheme set -n gruvbox -f hard 2> "$TMPDIR/dconf.err" &
+    PATH="$TMPDIR/stuck:$PATH" "$1" scheme set -m light 2> "$TMPDIR/dconf.err" &
     sleep .2
-    timeout 8 "$1" scheme set -n catppuccin -f mocha
+    timeout 8 "$1" scheme set -m dark
     wait $!
     grep -q 'apply_gtk().*timed out' "$TMPDIR/dconf.err"
 )
@@ -417,8 +471,8 @@ s.listen(1)
 time.sleep(60)
 PY
     until [[ -S $XDG_RUNTIME_DIR/hypr/stuck/.socket.sock ]]; do sleep .01; done
-    for flavour in hard medium soft hard; do
-        timeout 3 "$1" scheme set -n gruvbox -f $flavour 2> "$TMPDIR/hyprland.err"
+    for mode in light dark light dark; do
+        timeout 3 "$1" scheme set -m $mode 2> "$TMPDIR/hyprland.err"
         grep -q 'apply_hypr().*timed out' "$TMPDIR/hyprland.err"
     done
     [[ -e $XDG_CONFIG_HOME/btop/themes/bygones.theme && ! -e $XDG_CONFIG_HOME/hypr/scheme/current.conf ]]
@@ -432,12 +486,12 @@ TEST
 # Hooks take turns, in the order of the changes they are for
 hooks_in_turn() {
     reset_sandbox
-    echo '{"theme": {"enableTerm": false, "enableChromium": false, "postHook": "echo start $SCHEME_FLAVOUR >> $TMPDIR/hooks; sleep .3; echo end $SCHEME_FLAVOUR >> $TMPDIR/hooks"}}' > "$SB/config/bygones/cli.json"
-    sandbox_run "$CLI" scheme set -n gruvbox -f hard &
+    echo '{"theme": {"enableTerm": false, "enableChromium": false, "postHook": "echo start $SCHEME_MODE >> $TMPDIR/hooks; sleep .3; echo end $SCHEME_MODE >> $TMPDIR/hooks"}}' > "$SB/config/bygones/cli.json"
+    sandbox_run "$CLI" scheme set -m light &
     until [[ -e $SB/tmp/hooks ]]; do sleep .01; done
-    sandbox_run "$CLI" scheme set -f soft &
+    sandbox_run "$CLI" scheme set -m dark &
     wait
-    [[ $(cat "$SB/tmp/hooks") == $'start hard\nend hard\nstart soft\nend soft' ]]
+    [[ $(cat "$SB/tmp/hooks") == $'start light\nend light\nstart dark\nend dark' ]]
 }
 check "the hooks of two quick changes don't overlap" hooks_in_turn
 check "a stuck hook, dconf or Hyprland doesn't hold up the next scheme change" \
@@ -519,7 +573,7 @@ printf '#!/bin/sh\necho 42\n' > "$TMPDIR/notify-send"
 printf '#!/bin/sh\nfor id; do :; done; echo "$id" >> "$TMPDIR/closed"\n' > "$TMPDIR/gdbus"
 chmod +x "$TMPDIR/notify-send" "$TMPDIR/gdbus"
 mkfifo "$TMPDIR/ready"
-truncate -s 300M "$state/recording.mp4"
+head -c 300M /dev/zero > "$state/recording.mp4"
 echo 1 > "$state/notifid.txt"
 bash -c 'exec -a gpu-screen-recorder bash -c "$1"' _ '
     trap "exit 0" TERM
@@ -539,7 +593,7 @@ files=("$BYGONES_RECORDINGS_DIR"/*.mp4)
 [[ $(ls "$state"/*.mp4) == "$state/recording.mp4" ]]
 # If the copy fails, the message says where the recording is
 mount -t tmpfs -o size=1M tmpfs "$BYGONES_RECORDINGS_DIR"
-truncate -s 9M "$state/recording.mp4"
+head -c 9M /dev/zero > "$state/recording.mp4"
 bash -c 'exec -a gpu-screen-recorder bash -c "$1"' _ 'trap "exit 0" TERM; echo ready > "$TMPDIR/ready"; while :; do sleep 0.01; done' &
 read -r _ < "$TMPDIR/ready"
 if "$1" record 2> "$TMPDIR/err"; then exit 1; fi

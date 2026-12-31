@@ -909,9 +909,9 @@ fn slide(mut z: Input, mut out: [u8; 197664], mut pos: u64, mut sent: u64, mut r
 fn png_thumb(data: [u8]) -> Option<Rgb8> {
     if data.len() < 33 || !data[..8].eq(b"\x89PNG\r\n\x1a\n") { return .None }
     // This checks everything up to the first IDAT
-    let source = (try image.image_source(data, WALL_CAPS)).ok()?
-    let w = source.header.w.to_u64()
-    let h = source.header.h.to_u64()
+    let header = image.probe(data, WALL_CAPS)?
+    let w = header.w.to_u64()
+    let h = header.h.to_u64()
     let colour = data[25]
     if data[24] != 8 || data[26] != 0 || data[27] != 0 || data[28] != 0 || w == 0 || h == 0 { return .None }
     let bpp: u64 = match colour { 0 | 3 => 1, 2 => 3, 4 => 2, 6 => 4, _ => return .None }

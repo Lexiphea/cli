@@ -82,7 +82,7 @@ pub fn Paths.from_env() -> Paths needs { std.sys.Env, std.sys.Process } {
         .Some(v) => clean_path(v),
         .None => "$pictures/Wallpapers",
     }
-    // <checkout>/target/bygones: templates and static schemes come from the same checkout
+    // <checkout>/target/bygones: templates come from the same checkout
     let exe = std.sys.Process.self_path() ?? ""
     let root = exe
     for _ in 0..2u64 { root = std.path.parent(root) ?? "" }
@@ -138,15 +138,12 @@ pub fn canonical(path: str) -> Option<str> needs { std.sys.Fs } {
     (try std.sys.Fs.resolve(path)).ok()
 }
 
-/// A listed name's kind, following symlinks: does it hold a directory (`want_dir`) or a regular file?
-pub fn entry_is(dir: str, e: std.sys.DirEntry, want_dir: bool) -> bool needs { std.os.Libc } {
+/// Is a listed name a regular file, following symlinks?
+pub fn entry_is_file(dir: str, e: std.sys.DirEntry) -> bool needs { std.os.Libc } {
     match e.kind {
-        .File => !want_dir,
-        .Dir => want_dir,
-        _ => {
-            let path = std.path.join(dir, e.name)
-            if want_dir { is_dir(path) } else { is_file(path) }
-        }
+        .File => true,
+        .Dir => false,
+        _ => is_file(std.path.join(dir, e.name)),
     }
 }
 

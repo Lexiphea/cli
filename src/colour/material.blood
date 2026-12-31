@@ -1,6 +1,6 @@
 /// Material dynamic colour at standard contrast on a phone, ported from the material-colors crate
-/// 0.5.0 (see material-colors.LICENSE). Expressive, vibrant, tonal spot and neutral follow the
-/// 2025 spec; the other variants the 2021 one.
+/// 0.5.0 (see material-colors.LICENSE). Tonal spot and neutral follow the 2025 spec, content the
+/// 2021 one.
 namespace bygones
 
 /// A hue and chroma, from which any tone can be taken.
@@ -97,13 +97,9 @@ const MATERIAL: [(str, Role, u64); 59] = [
 ]
 
 @derive(Copy, Eq)
-enum Variant { TonalSpot, Vibrant, Expressive, Fidelity, FruitSalad, Monochrome, Neutral, Rainbow, Content }
+enum Variant { TonalSpot, Neutral, Content }
 
-fn Variant.of(name: str) -> Variant {
-    if name == "content" { .Content } else if name == "expressive" { .Expressive } else if name == "fidelity" { .Fidelity }
-    else if name == "fruitsalad" { .FruitSalad } else if name == "monochrome" { .Monochrome } else if name == "neutral" { .Neutral }
-    else if name == "rainbow" { .Rainbow } else if name == "tonalspot" { .TonalSpot } else { .Vibrant }
-}
+fn Variant.of(name: str) -> Variant { if name == "content" { .Content } else if name == "neutral" { .Neutral } else { .TonalSpot } }
 
 struct Material {
     source: Hct
@@ -112,9 +108,8 @@ struct Material {
     /// Follow the 2025 spec
     new: bool
     pal: [Palette; 6]
-    /// Each palette's most and least chromatic tones, and the vibrant variant's text on surfaces, negative
-    /// until needed
-    peaks: [f64; 13]
+    /// Each palette's most and least chromatic tones, negative until needed
+    peaks: [f64; 12]
     /// The colours so far, with the hue, chroma and tone that were asked for
     made: Vec<((f64, f64, f64), Hct)>
 }
@@ -130,8 +125,8 @@ fn piecewise(hue: f64, breaks: [f64], values: [f64]) -> f64 {
 fn rotated(hue: f64, breaks: [f64], turns: [f64]) -> f64 { wrap(hue + piecewise(hue, breaks, turns)) }
 
 fn Material.new(source: Hct, v: Variant, dark: bool) -> Material {
-    let new = v == .Expressive || v == .Vibrant || v == .TonalSpot || v == .Neutral
-    Material { source, v, dark, new, pal: if new { palettes_2025(source.hue, v, dark) } else { palettes_2021(source, v) }, peaks: [-1.0; 13], made: Vec.with_capacity(MATERIAL.len()) }
+    let new = v != .Content
+    Material { source, v, dark, new, pal: if new { palettes_2025(source.hue, v, dark) } else { palettes_2021(source) }, peaks: [-1.0; 12], made: Vec.with_capacity(MATERIAL.len()) }
 }
 
 fn palettes_2025(h: f64, v: Variant, dark: bool) -> [Palette; 6] {
@@ -148,65 +143,28 @@ fn palettes_2025(h: f64, v: Variant, dark: bool) -> [Palette; 6] {
             m.of(error, 50.0),
         ]
     }
-    if v == .TonalSpot {
-        return [
-            m.of(h, if dark { 26.0 } else { 32.0 }),
-            m.of(h, 16.0),
-            m.of(rotated(h, [0.0, 20.0, 71.0, 161.0, 333.0, 360.0], [-40.0, 48.0, -32.0, 40.0, -32.0]), 28.0),
-            m.of(h, 5.0),
-            m.of(h, 5.0 * 1.7),
-            m.of(error, 60.0),
-        ]
-    }
-    if v == .Expressive {
-        let breaks: [f64; 9] = [0.0, 105.0, 140.0, 204.0, 253.0, 278.0, 300.0, 333.0, 360.0]
-        let n = rotated(h, [0.0, 71.0, 124.0, 253.0, 278.0, 300.0, 360.0], [10.0, 0.0, 10.0, 0.0, 10.0, 0.0])
-        let nc = if !dark { 18.0 } else if is_yellow(n) { 6.0 } else { 14.0 }
-        return [
-            m.of(h, if dark { 36.0 } else { 48.0 }),
-            m.of(rotated(h, breaks, [-160.0, 155.0, -100.0, 96.0, -96.0, -156.0, -165.0, -160.0]), if dark { 16.0 } else { 24.0 }),
-            m.of(rotated(h, breaks, [-165.0, 160.0, -105.0, 101.0, -101.0, -160.0, -170.0, -165.0]), 48.0),
-            m.of(n, nc),
-            m.of(n, nc * (if is_yellow(n) { 1.6 } else { 2.3 })),
-            m.of(error, 64.0),
-        ]
-    }
-    let n = rotated(h, [0.0, 38.0, 105.0, 140.0, 333.0, 360.0], [-14.0, 10.0, -14.0, 10.0, -14.0])
     [
-        m.of(h, 74.0),
-        m.of(n, 56.0),
-        m.of(rotated(h, [0.0, 38.0, 71.0, 105.0, 140.0, 161.0, 253.0, 333.0, 360.0], [-72.0, 35.0, 24.0, -24.0, 62.0, 50.0, 62.0, -72.0]), 56.0),
-        m.of(n, 28.0),
-        m.of(n, 28.0 * 1.29),
-        m.of(error, 80.0),
+        m.of(h, if dark { 26.0 } else { 32.0 }),
+        m.of(h, 16.0),
+        m.of(rotated(h, [0.0, 20.0, 71.0, 161.0, 333.0, 360.0], [-40.0, 48.0, -32.0, 40.0, -32.0]), 28.0),
+        m.of(h, 5.0),
+        m.of(h, 5.0 * 1.7),
+        m.of(error, 60.0),
     ]
 }
 
-fn palettes_2021(source: Hct, v: Variant) -> [Palette; 6] {
+fn palettes_2021(source: Hct) -> [Palette; 6] {
     let m = Mixer { limits: [] }
     let h = source.hue
     let c = source.chroma
-    let error = ERROR_2021
-    if v == .FruitSalad {
-        let p = wrap(h - 50.0)
-        return [m.of(p, 48.0), m.of(p, 36.0), m.of(h, 36.0), m.of(h, 10.0), m.of(h, 16.0), error]
-    }
-    if v == .Monochrome {
-        let grey = m.of(h, 0.0)
-        return [grey, grey, grey, grey, grey, error]
-    }
-    if v == .Rainbow {
-        let grey = m.of(h, 0.0)
-        return [m.of(h, 48.0), m.of(h, 16.0), m.of(wrap(h + 60.0), 24.0), grey, grey, error]
-    }
-    let t = fix_if_disliked(if v == .Content { analogous(source) } else { complement(source) })
+    let t = fix_if_disliked(analogous(source))
     [
         m.of(h, c),
         m.of(h, (c - 32.0).max(c * 0.5)),
         Palette { hue: t.hue, chroma: t.chroma, key_tone: t.tone },
         m.of(h, c / 8.0),
         m.of(h, c / 8.0 + 4.0),
-        error,
+        ERROR_2021,
     ]
 }
 
@@ -271,32 +229,6 @@ fn analogous(c: Hct) -> Hct {
         if sum >= step || i == 360 { return w.hct[at] }
     }
     c
-}
-
-fn is_between(x: f64, a: f64, b: f64) -> bool { if a < b { a <= x && x <= b } else { a <= x || x <= b } }
-
-/// The colour as far from the middle temperature, on the other side.
-fn complement(c: Hct) -> Hct {
-    let w = Wheel.of(c)
-    let cold = w.hct[w.coldest].hue
-    let warm = w.hct[w.warmest].hue
-    let flip = is_between(c.hue, cold, warm)
-    let start = if flip { warm } else { cold }
-    let end = if flip { cold } else { warm }
-    let want = 1.0 - w.relative(w.temp[361])
-    let best: f64 = 1000.0
-    let answer = w.hct[c.hue.round().to_u64()]
-    for i in 0..361u64 {
-        let hue = wrap(i.to_f64() + start)
-        if !is_between(hue, start, end) { continue }
-        let at = hue.round().to_u64()
-        let error = (want - (w.temp[at] - w.temp[w.coldest]) / (w.temp[w.warmest] - w.temp[w.coldest])).abs()
-        if error < best {
-            best = error
-            answer = w.hct[at]
-        }
-    }
-    answer
 }
 
 fn ratio(tone_a: f64, tone_b: f64) -> f64 { ratio_of_ys(y_from_tone(tone_a.clamp(0.0, 100.0)), y_from_tone(tone_b.clamp(0.0, 100.0))) }
@@ -422,8 +354,6 @@ fn contrast_2021(r: Role) -> f64 {
 
 fn Material.raw_2021(mut m: Material, r: Role, pal: u64) -> f64 {
     let dark = m.dark
-    let mono = m.v == .Monochrome
-    let faithful = m.v == .Fidelity || m.v == .Content
     match r {
         .Background | .Surface => pick_tone(dark, 6.0, 98.0),
         .SurfaceDim => pick_tone(dark, 6.0, 87.0),
@@ -444,28 +374,18 @@ fn Material.raw_2021(mut m: Material, r: Role, pal: u64) -> f64 {
         .Tint => pick_tone(dark, 80.0, 40.0),
         .Inverse => pick_tone(dark, 40.0, 80.0),
         .Key => m.pal[pal].key_tone,
-        .Base => if mono && pal == PRIMARY { pick_tone(dark, 100.0, 0.0) }
-            else if mono && pal == TERTIARY { pick_tone(dark, 90.0, 25.0) }
-            else { pick_tone(dark, 80.0, 40.0) },
+        .Base => pick_tone(dark, 80.0, 40.0),
         .Dim => m.raw_2025(r, pal, dark),
-        .On => if mono && pal == SECONDARY { pick_tone(dark, 10.0, 100.0) }
-            else if mono && pal != ERROR { pick_tone(dark, 10.0, 90.0) }
-            else { pick_tone(dark, 20.0, 100.0) },
-        .Container => if mono && pal == PRIMARY { pick_tone(dark, 85.0, 25.0) }
-            else if mono && pal == SECONDARY { pick_tone(dark, 30.0, 85.0) }
-            else if mono && pal == TERTIARY { pick_tone(dark, 60.0, 49.0) }
-            else if faithful && pal == PRIMARY { m.source.tone }
-            else if faithful && pal == SECONDARY { tone_with_chroma(m.pal[pal], pick_tone(dark, 30.0, 90.0), !dark) }
-            else if faithful && pal == TERTIARY { fix_if_disliked(m.accent(pal).at(m.source.tone)).tone }
+        .On => pick_tone(dark, 20.0, 100.0),
+        .Container => if pal == PRIMARY { m.source.tone }
+            else if pal == SECONDARY { tone_with_chroma(m.pal[pal], pick_tone(dark, 30.0, 90.0), !dark) }
+            else if pal == TERTIARY { fix_if_disliked(m.accent(pal).at(m.source.tone)).tone }
             else { pick_tone(dark, 30.0, 90.0) },
-        .OnContainer => if mono && (pal == PRIMARY || pal == TERTIARY) { pick_tone(dark, 0.0, 100.0) }
-            else if mono { pick_tone(dark, 90.0, 10.0) }
-            else if faithful && pal != ERROR { foreground_tone(m.raw_2021(.Container, pal), 4.5) }
-            else { pick_tone(dark, 90.0, 30.0) },
-        .Fixed => if !mono { 90.0 } else if pal == SECONDARY { 80.0 } else { 40.0 },
-        .FixedDim => if !mono { 80.0 } else if pal == SECONDARY { 70.0 } else { 30.0 },
-        .OnFixed => if mono && pal != SECONDARY { 100.0 } else { 10.0 },
-        .OnFixedVariant => if !mono { 30.0 } else if pal == SECONDARY { 25.0 } else { 90.0 },
+        .OnContainer => if pal != ERROR { foreground_tone(m.raw_2021(.Container, pal), 4.5) } else { pick_tone(dark, 90.0, 30.0) },
+        .Fixed => 90.0,
+        .FixedDim => 80.0,
+        .OnFixed => 10.0,
+        .OnFixedVariant => 30.0,
     }
 }
 
@@ -545,76 +465,51 @@ fn contrast_2025(r: Role, pal: u64, dark: bool) -> f64 {
     }
 }
 
-/// A light surface's tone: for a yellow neutral, the vibrant variant, or anything else.
-fn Material.light(m: Material, yellow: f64, vibrant: f64, other: f64) -> f64 {
-    if is_yellow(m.pal[NEUTRAL].hue) { yellow } else if m.v == .Vibrant { vibrant } else { other }
-}
+/// A light surface's tone: for a yellow neutral, or anything else.
+fn Material.light(m: Material, yellow: f64, other: f64) -> f64 { if is_yellow(m.pal[NEUTRAL].hue) { yellow } else { other } }
 
 fn Material.raw_2025(mut m: Material, r: Role, pal: u64, dark: bool) -> f64 {
     let v = m.v
-    let cyan = is_cyan(m.pal[pal].hue)
     match r {
-        .Background | .Surface => if dark { 4.0 } else { m.light(99.0, 97.0, 98.0) },
-        .SurfaceDim => if dark { 4.0 } else { m.light(90.0, 85.0, 87.0) },
-        .SurfaceBright => if dark { 18.0 } else { m.light(99.0, 97.0, 98.0) },
+        .Background | .Surface => if dark { 4.0 } else { m.light(99.0, 98.0) },
+        .SurfaceDim => if dark { 4.0 } else { m.light(90.0, 87.0) },
+        .SurfaceBright => if dark { 18.0 } else { m.light(99.0, 98.0) },
         .Lowest => pick_tone(dark, 0.0, 100.0),
-        .Low => if dark { 6.0 } else { m.light(98.0, 95.0, 96.0) },
-        .Middle => if dark { 9.0 } else { m.light(96.0, 92.0, 94.0) },
-        .High => if dark { 12.0 } else { m.light(94.0, 90.0, 92.0) },
-        .Highest | .SurfaceVariant => if dark { 15.0 } else { m.light(92.0, 88.0, 90.0) },
+        .Low => if dark { 6.0 } else { m.light(98.0, 96.0) },
+        .Middle => if dark { 9.0 } else { m.light(96.0, 94.0) },
+        .High => if dark { 12.0 } else { m.light(94.0, 92.0) },
+        .Highest | .SurfaceVariant => if dark { 15.0 } else { m.light(92.0, 90.0) },
         .OnBackground => m.tone_2025(.OnSurface, pal),
-        .OnSurface => if v == .Vibrant {
-            let n = m.pal[NEUTRAL]
-            if m.peaks[12] < 0.0 { m.peaks[12] = best_tone_for_chroma(n.hue, n.chroma * 1.1, 100.0, true).clamp(0.0, 100.0) }
-            m.peaks[12]
-        } else {
-            m.tone_2025(background_of(r, dark), pal)
-        },
         .InverseSurface => pick_tone(dark, 98.0, 4.0),
         .Shadow => 0.0,
         .Key => m.pal[pal].key_tone,
         .Inverse => m.t_max(PRIMARY, 0.0, 100.0),
         .Tint => m.raw_2025(.Base, PRIMARY, dark),
-        .Base => if pal == PRIMARY {
-            if v == .Neutral || (v == .TonalSpot && dark) { pick_tone(dark, 80.0, 40.0) }
-            else if v == .TonalSpot { m.t_max(pal, 0.0, 100.0) }
-            else if v == .Expressive && !dark { m.t_max(pal, 0.0, if is_yellow(m.pal[pal].hue) { 25.0 } else { 98.0 }) }
-            else { m.t_max(pal, 0.0, if cyan { 88.0 } else { 98.0 }) }
-        } else if pal == SECONDARY {
-            if v == .Neutral && dark { m.t_min(pal, 0.0, 98.0) }
-            else if v == .Vibrant { m.t_max(pal, 0.0, pick_tone(dark, 90.0, 98.0)) }
-            else if dark { 80.0 }
-            else { m.t_max(pal, 0.0, 100.0) }
-        } else if pal == TERTIARY {
-            m.t_max(pal, 0.0, if cyan && (v == .Expressive || v == .Vibrant) { 88.0 } else { pick_tone(dark, 98.0, 100.0) })
-        } else if dark { m.t_min(pal, 0.0, 98.0) }
-        else { m.t_max(pal, 0.0, 100.0) },
+        .Base => if pal == PRIMARY { if dark || v == .Neutral { pick_tone(dark, 80.0, 40.0) } else { m.t_max(pal, 0.0, 100.0) } }
+            else if pal == SECONDARY {
+                if !dark { m.t_max(pal, 0.0, 100.0) } else if v == .Neutral { m.t_min(pal, 0.0, 98.0) } else { 80.0 }
+            }
+            else if pal == TERTIARY { m.t_max(pal, 0.0, pick_tone(dark, 98.0, 100.0)) }
+            else if dark { m.t_min(pal, 0.0, 98.0) }
+            else { m.t_max(pal, 0.0, 100.0) },
         .Dim => if pal == PRIMARY { if v == .Neutral { 85.0 } else { m.t_max(pal, 0.0, if v == .TonalSpot { 90.0 } else { 100.0 }) } }
             else if pal == SECONDARY { if v == .Neutral { 85.0 } else { m.t_max(pal, 0.0, 90.0) } }
             else if pal == TERTIARY { m.t_max(pal, 0.0, if v == .TonalSpot { 90.0 } else { 100.0 }) }
             else { m.t_min(pal, 0.0, 100.0) },
         .Container => if pal == PRIMARY {
-            if v == .Neutral { pick_tone(dark, 30.0, 90.0) }
-            else if v == .TonalSpot { if dark { m.t_min(pal, 35.0, 93.0) } else { m.t_max(pal, 0.0, 90.0) } }
-            else if v == .Expressive { if dark { m.t_min(pal, 30.0, 93.0) } else { m.t_max(pal, 78.0, if cyan { 88.0 } else { 90.0 }) } }
-            else if dark { m.t_min(pal, 66.0, 93.0) }
-            else { m.t_max(pal, 66.0, if cyan { 88.0 } else { 93.0 }) }
-        } else if pal == SECONDARY {
-            if v == .Vibrant { if dark { m.t_min(pal, 30.0, 40.0) } else { m.t_max(pal, 84.0, 90.0) } }
-            else if v == .Expressive { if dark { 15.0 } else { m.t_max(pal, 90.0, 95.0) } }
-            else { pick_tone(dark, 25.0, 90.0) }
-        } else if pal == TERTIARY {
-            if v == .Neutral { m.t_max(pal, 0.0, pick_tone(dark, 93.0, 96.0)) }
-            else if v == .Expressive { m.t_max(pal, 75.0, if cyan { 88.0 } else { pick_tone(dark, 93.0, 100.0) }) }
-            else if v == .TonalSpot || dark { m.t_max(pal, 0.0, pick_tone(dark, 93.0, 100.0)) }
-            else { m.t_max(pal, 72.0, 100.0) }
-        } else if dark { m.t_min(pal, 30.0, 93.0) }
-        else { m.t_max(pal, 0.0, 90.0) },
+                if v == .Neutral { pick_tone(dark, 30.0, 90.0) }
+                else if dark { m.t_min(pal, 35.0, 93.0) }
+                else { m.t_max(pal, 0.0, 90.0) }
+            }
+            else if pal == SECONDARY { pick_tone(dark, 25.0, 90.0) }
+            else if pal == TERTIARY { m.t_max(pal, 0.0, if dark { 93.0 } else if v == .Neutral { 96.0 } else { 100.0 }) }
+            else if dark { m.t_min(pal, 30.0, 93.0) }
+            else { m.t_max(pal, 0.0, 90.0) },
         // The container of the light scheme
         .Fixed => m.raw_2025(.Container, pal, false),
         .FixedDim => m.tone_2025(.Fixed, pal),
         // Without a tone of its own, a role starts from its background's
-        .OnSurfaceVariant | .Outline | .OutlineVariant | .InverseOnSurface | .On | .OnContainer | .OnFixed | .OnFixedVariant =>
+        .OnSurface | .OnSurfaceVariant | .Outline | .OutlineVariant | .InverseOnSurface | .On | .OnContainer | .OnFixed | .OnFixedVariant =>
             m.tone_2025(background_of(r, dark), pal),
     }
 }
@@ -638,26 +533,19 @@ fn Material.tone_2025(mut m: Material, r: Role, pal: u64) -> f64 {
     if !is_background(r) { answer } else if answer >= 57.0 { answer.clamp(65.0, 100.0) } else { answer.clamp(0.0, 49.0) }
 }
 
-/// How much stronger than the neutral palette a role's chroma is, by variant: neutral, tonal spot,
-/// expressive with a yellow neutral, expressive, vibrant.
+/// How much stronger than the neutral palette a role's chroma is, by variant: neutral, tonal spot.
 fn Material.chroma_boost(m: Material, r: Role) -> f64 {
-    let by: [f64; 5] = match r {
-        .SurfaceDim if !m.dark => [2.5, 1.7, 2.7, 1.75, 1.36],
-        .SurfaceBright if m.dark => [2.5, 1.7, 2.7, 1.75, 1.36],
-        .Low => [1.3, 1.25, 1.3, 1.15, 1.08],
-        .Middle => [1.6, 1.4, 1.6, 1.3, 1.15],
-        .High => [1.9, 1.5, 1.95, 1.45, 1.22],
-        .Highest | .SurfaceVariant => [2.2, 1.7, 2.3, 1.6, 1.29],
-        .OnBackground | .OnSurface | .OnSurfaceVariant | .Outline | .OutlineVariant =>
-            [2.2, 1.7, if m.dark { 3.0 } else { 2.3 }, 1.6, 1.0],
+    let by: [f64; 2] = match r {
+        .SurfaceDim if !m.dark => [2.5, 1.7],
+        .SurfaceBright if m.dark => [2.5, 1.7],
+        .Low => [1.3, 1.25],
+        .Middle => [1.6, 1.4],
+        .High => [1.9, 1.5],
+        .Highest | .SurfaceVariant => [2.2, 1.7],
+        .OnBackground | .OnSurface | .OnSurfaceVariant | .Outline | .OutlineVariant => [2.2, 1.7],
         _ => return 1.0,
     }
-    match m.v {
-        .Neutral => by[0],
-        .TonalSpot => by[1],
-        .Expressive => if is_yellow(m.pal[NEUTRAL].hue) { by[2] } else { by[3] },
-        _ => by[4],
-    }
+    if m.v == .Neutral { by[0] } else { by[1] }
 }
 
 fn Material.color(mut m: Material, r: Role, pal: u64) -> Hct {

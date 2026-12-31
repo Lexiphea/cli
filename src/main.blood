@@ -33,39 +33,23 @@ fn plan_scheme(mut c: Ctx, args: Vec<str>) -> Next needs { Sys } fails { Stop } 
     if args.len() < 2 { fail Stop.Help }
     let verb = args[1]
     let toks = args.view_of()[2..]
-    if verb == "list" {
-        let o = parse_args(toks, [flag('n', "names"), flag('f', "flavours"), flag('m', "modes"), flag('v', "variants")], false)?
-        scheme_list(mut c, fields(o, ["names", "flavours", "modes", "variants"]))?
-        return .Done
-    }
     if verb == "get" {
         let o = parse_args(toks, [flag('n', "name"), flag('f', "flavour"), flag('m', "mode"), flag('v', "variant")], false)?
         scheme_get(mut c, fields(o, ["name", "flavour", "mode", "variant"]))?
         return .Done
     }
     if verb == "set" {
-        let o = parse_args(toks, [
-            flag(0, "notify"), flag('r', "random"), value('n', "name"), value('f', "flavour"), value('m', "mode"), value('v', "variant"),
-        ], false)?
-        let a = SetArgs {
-            notify: o.has("notify"),
-            random: o.has("random"),
-            name: o.value("name"),
-            flavour: o.value("flavour"),
-            mode: o.value("mode"),
-            variant: o.value("variant"),
-        }
-        if o.has("name") { choice("-n/--name", a.name, c.names()?)? }
-        if o.has("mode") { choice("-m/--mode", a.mode, ["dark", "light"])? }
-        if o.has("variant") { choice("-v/--variant", a.variant, VARIANTS)? }
+        let o = parse_args(toks, [flag(0, "notify"), value('m', "mode")], false)?
+        let mode = o.value("mode")
+        if o.has("mode") { choice("-m/--mode", mode, ["dark", "light"])? }
         c.lock()?
-        if scheme_set(mut c, a)? { return .Apply(theme_ready(c)?) }
+        if scheme_set(mut c, mode, o.has("notify"))? { return .Apply(theme_ready(c)?) }
         return .Done
     }
     if verb.starts_with("-") {
         let _ = parse_args(args.view_of()[1..], [], false)?
     }
-    fail Stop.Usage { msg: "argument: invalid choice: '$verb' (choose from list, get, set)" }
+    fail Stop.Usage { msg: "argument: invalid choice: '$verb' (choose from get, set)" }
 }
 
 fn plan_wallpaper(mut c: Ctx, args: Vec<str>) -> Next needs { Sys, std.tasks.Tasks } fails { Stop } {
@@ -139,8 +123,7 @@ fn plan(mut c: Ctx, args: Vec<str>) -> Next needs { Rec, std.tasks.Tasks } fails
 fn help(args: Vec<str>) -> str {
     let cmd = args.get(0) ?? ""
     let verb = args.get(1) ?? ""
-    if cmd == "scheme" && verb == "list" { HELP_SCHEME_LIST }
-    else if cmd == "scheme" && verb == "get" { HELP_SCHEME_GET }
+    if cmd == "scheme" && verb == "get" { HELP_SCHEME_GET }
     else if cmd == "scheme" && verb == "set" { HELP_SCHEME_SET }
     else if cmd == "scheme" { HELP_SCHEME }
     else if cmd == "wallpaper" { HELP_WALLPAPER }

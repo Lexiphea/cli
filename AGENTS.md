@@ -6,7 +6,7 @@ Run `blood check` and `blood test` after edits (both auto-sync disk).
 
 - Code is in `src/`: subcommands in `commands/`, app themes and templating in `theme/`, colour maths
   and scheme generation in `colour/`, JPEG and PNG code for thumbnails in `thumbnail/`, and the rest
-  at the top. Schemes and app templates are in `src/data/`, setup and test commands in `README.md`.
+  at the top. App templates are in `src/data/`, setup and test commands in `README.md`.
 - Output, exit codes, error text and cache files are used by the shells and by caches on disk, and a
   thumbnail's bytes name its scheme cache. Don't change them by accident.
 - `target/bygones` is the live binary (`~/.local/bin/bygones` links to it) and `./build` replaces it.

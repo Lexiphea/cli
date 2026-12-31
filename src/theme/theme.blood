@@ -294,7 +294,7 @@ fn apply_user_templates(l: Look) needs { Work } fails { std.os.Errno, Stop } {
     let dir = "${l.p.c_config}/templates"
     let .Ok(entries) = try std.os.list_dir(dir) else { return }
     for e in entries {
-        if entry_is(dir, e, false) {
+        if entry_is_file(dir, e) {
             atomic_write("${l.p.c_state}/theme/${e.name}", gen_dynamic(l.c, "$dir/${e.name}", l.mode)?)?
         }
     }
