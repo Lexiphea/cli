@@ -117,7 +117,7 @@ fn hash_then_decode(c_cache: str, wall: str, memo: Memo) -> (str, Option<Frame>)
     let small: Option<Rgb8> = .None
     // If this fails, decoding it again says what is wrong
     if uncached(c_cache, .Ok(hash.clone())) && (try decode_small(map.view_of(), 0)) is .Ok(.Some(s)) { small = .Some(s.clone()) }
-    let _ = try std.ReadMap.close(move map)
+    std.ReadMap.close(move map)?
     (hash, match move small { .Some(s) => .Some(Frame { w: 0, h: 0, small: s }), .None => .None })
 }
 
@@ -141,15 +141,16 @@ fn start_helper(wall: str) -> Option<(i32, i32)> needs { Work } {
     if forked is .Some(0) {
         // Or a full pipe could block it for ever once the parent is gone
         std.os.close_quiet(std.os.from_raw(pipe.read))
-        // A process group of its own, to kill it with its forks. Ctrl-C doesn't reach that
-        let _ = try Posix.setsid()
+        // A process group of its own, to kill it with its forks. Ctrl-C doesn't reach that.
+        // Whenever something fails here, the parent gets no complete answer and decodes the file itself.
+        if (try Posix.setsid()) is .Err(_) { std.sys.ProcSys._exit(1) }
         die_with(me)
         // Short enough for the pipe to hold it all: at most 128x128 pixels
         let decoded: Option<Option<Rgb8>> = try decode_file(wall, true)
         if decoded is .Some(.Some(s)) {
             let out: Vec<u8> = [s.w.to_u8(), s.h.to_u8()]
             out.push_bytes(s.px)
-            let _ = try std.os.Libc.write(pipe.write, out)
+            if (try std.os.Libc.write(pipe.write, out)) is .Err(_) { std.sys.ProcSys._exit(1) }
         }
         std.sys.ProcSys._exit(0)
     }
@@ -159,9 +160,11 @@ fn start_helper(wall: str) -> Option<(i32, i32)> needs { Work } {
     .None
 }
 
-/// Have the kernel kill this fork as soon as `parent`, the process that made it, is gone.
-fn die_with(parent: i32) needs { Posix, std.sys.ProcSys } {
-    let _ = try Posix.prctl(1, 9) // PR_SET_PDEATHSIG
+/// Have the kernel kill this fork as soon as `parent`, the process that made it, is gone. If it can't,
+/// the fork still does its work, but may outlive its parent.
+fn die_with(parent: i32) needs { Posix, std.sys.ProcSys, std.sys.Stdio } {
+    // PR_SET_PDEATHSIG
+    if (try Posix.prctl(1, 9)) is .Err(std.os.Errno { code }) { warn("bygones: a helper may outlive this: ${errno_text(code)}") }
     if Posix.getppid() != parent { std.sys.ProcSys._exit(0) }
 }
 
@@ -242,7 +245,7 @@ fn decode_file(wall: str, helper: bool) -> Option<Rgb8> needs { Work } fails { s
     let mapped = map_file(fd, helper)?
     let .Some(map) = move mapped else { return decode_small(read_bytes(wall)?, 0)? }
     let small = try decode_small(map.view_of(), if helper { std.num.min(std.os.cpu_count() - 1, 7) } else { 0 })
-    let _ = try std.ReadMap.close(move map)
+    std.ReadMap.close(move map)?
     small?
 }
 
@@ -544,8 +547,10 @@ fn preview(c_cache: str, cur: Scheme, wall: str, no_smart: bool, turns: Option<v
 fn decodes_light(wall: str) -> bool needs { std.os.Libc } {
     let .Ok(fd) = try std.os.open(wall, O_CLOEXEC, 0) else { return true }
     let b: [u8; 29] = [0; 29]
-    let _ = try std.os.read(fd, mut b)
+    let got = try std.os.read(fd, mut b)
     std.os.close_quiet(move fd)
+    // Like one that can't be opened, it fails before it needs any memory
+    if got is .Err(_) { return true }
     (b[0] == 0xff && b[1] == 0xd8) || (b[1..4].eq(b"PNG") && b[24] == 8 && b[28] == 0)
 }
 
@@ -722,7 +727,7 @@ fn probe_whole(wall: str, fd: std.os.Fd) -> Option<image.Header> needs { Work } 
         let mapped = (try map_file(fd, false)).ok()?
         if move mapped is .Some(map) {
             let found = image.probe(map.view_of(), WALL_CAPS)
-            let _ = try std.ReadMap.close(move map)
+            (try std.ReadMap.close(move map)).ok()?
             return found
         }
     }
@@ -784,15 +789,16 @@ fn find_walls(dir: str, mut walls: Vec<str>) needs { std.os.Libc } {
     }
 }
 
-pub fn random_wall(mut c: Ctx, dir: str, no_filter: bool, threshold: f64, no_smart: bool) -> str needs { Sys } fails { Stop } {
+/// `threshold` is the share of the smallest monitor's size a wallpaper must have, if any.
+pub fn random_wall(mut c: Ctx, dir: str, threshold: Option<f64>, no_smart: bool) -> str needs { Sys } fails { Stop } {
     let walls: Vec<str> = []
     let filter: Option<(f64, f64)> = .None
     if is_dir(dir) {
         find_walls(clean_path(dir), mut walls)
-        if !no_filter { filter = .Some(least_size(threshold)?) }
+        if threshold is .Some(t) { filter = .Some(least_size(t)?) }
     }
-    let last = try { read_bytes("${c.p.c_state}/wallpaper/path.txt")?.to_str()? } catch {
-        std.os.Errno { code } if code == std.os.ENOENT => "",
+    let last: Option<str> = try { .Some(read_bytes("${c.p.c_state}/wallpaper/path.txt")?.to_str()?) } catch {
+        std.os.Errno { code } if code == std.os.ENOENT => .None,
         std.os.Errno { code } => fail Stop.Fail { msg: "cannot read the current wallpaper: ${errno_text(code)}" },
         std.Malformed { .. } => fail Stop.Fail { msg: "cannot read the current wallpaper: stream did not contain valid UTF-8" },
     }
@@ -801,7 +807,7 @@ pub fn random_wall(mut c: Ctx, dir: str, no_filter: bool, threshold: f64, no_sma
     let current = ""
     while !walls.is_empty() {
         let wall = walls.swap_remove(rand_below(walls.len())) ?? ""
-        if wall == last {
+        if last is .Some(l) && l == wall {
             current = wall
             continue
         }

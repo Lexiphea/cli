@@ -5,7 +5,7 @@
 /// `.None`, and the package then decodes the file or says what is wrong with it.
 namespace bygones
 
-bundle Forks = { std.sys.ProcSys, std.os.Libc, Posix }
+bundle Forks = { std.sys.Stdio, std.sys.ProcSys, std.os.Libc, Posix }
 
 // ---- Huffman codes ----
 
@@ -585,8 +585,9 @@ fn unmarked(data: [u8], coding: Codings, mut planes: Vec<Plane>, starts: [u64], 
         b.push_u64_le(now.at - to)
         b.push_u64_le(now.unit)
         for d in now.dc { b.push_u32_le(d.to_u32()) }
-        let _ = try std.os.Libc.write(hand[lane].write, b)
+        let sent = try std.os.Libc.write(hand[lane].write, b)
         std.os.close_quiet(std.os.from_raw(hand[lane].write))
+        if sent is .Err(_) { return false }
     } else if now.unit < total { return false }
     // Then only the rows with samples
     let units = planes[0].wide / planes[0].h

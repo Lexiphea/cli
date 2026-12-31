@@ -5,7 +5,7 @@ namespace bygones
 pub bundle Sys = { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.ProcSys, std.os.Libc, Posix }
 
 /// What a wallpaper preview needs. All of it can be shared between threads.
-pub bundle Work = { std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.os.Libc, Posix }
+pub bundle Work = { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.ProcSys, std.os.Libc, Posix }
 
 /// Why a command stopped early.
 pub enum Stop {
@@ -326,9 +326,11 @@ pub fn let_go(move c: std.sys.IoChild) needs { std.sys.Process } {
 /// Run to completion with `input` on stdin; a child that stops reading early is not an error.
 pub fn run_input(argv: Vec<str>, input: [u8], how: Spawn) -> std.sys.Exit needs { std.sys.Process, std.os.Libc, Posix } fails { std.os.Errno } {
     let c = spawn(argv, Spawn { stdin: .Pipe, ..how.clone() })?
-    let _ = try c.write_all(input)
+    let sent = try c.write_all(input)
     c.close_stdin()
-    wait_child(move c, how.limit)?
+    let exit = wait_child(move c, how.limit)?
+    if sent is .Err(std.sys.IoError { kind, .. }) && !(kind is .BrokenPipe) { fail std.os.Errno { code: io_code(kind) } }
+    exit
 }
 
 /// Run to completion, returning stdout's bytes.
@@ -373,23 +375,23 @@ fn signal_name(n: u8) -> str {
 }
 
 /// Write to stdout. A closed pipe is not an error, nor a reason to be killed by SIGPIPE.
-pub fn put_out(b: [u8]) needs { std.sys.Stdio, std.sys.Process } {
-    try {
-        let quiet = std.sys.ignore_sigpipe_scoped()?
-        let _ = try std.sys.Stdio.write_out(b)
-        quiet.restore()
-    } catch { _ => { let _ = try std.sys.Stdio.write_out(b) } }
+pub fn put_out(b: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let sent = try std.sys.Stdio.write_out_no_sigpipe(b)
+    if sent is .Err(std.sys.IoError { kind, path }) && !(kind is .BrokenPipe) { fail std.sys.IoError { kind, path } }
 }
 
-/// Write a short message to a pipe whose reader may be gone.
-pub fn tell(fd: i32, msg: str) needs { std.os.Libc, std.sys.Process } {
-    let .Ok(quiet) = try std.sys.ignore_sigpipe_scoped() else { return }
-    let _ = try std.os.Libc.write(fd, msg)
+/// Say on stderr what went wrong when the command goes on. That must not end it, even if nobody reads stderr.
+pub fn warn(line: str) needs { std.sys.Stdio } {
+    if (try std.sys.Stdio.write_err_bytes_no_sigpipe("$line\n")) is .Err(_) { return }
+}
+
+/// Write a short message to a pipe. It is not an error if its reader is gone.
+pub fn tell(fd: i32, msg: str) needs { std.os.Libc, std.sys.Process } fails { std.os.Errno } {
+    let quiet = std.sys.ignore_sigpipe_scoped()?
+    let sent = try std.os.Libc.write(fd, msg)
     quiet.restore()
+    if sent is .Err(std.os.Errno { code }) && code != std.os.EPIPE { fail std.os.Errno { code } }
 }
-
-/// Text printed right away, for commands that stream.
-pub fn say(line: str) needs { std.sys.Stdio, std.sys.Process } { put_out("$line\n") }
 
 pub fn kill_pid(pid: i32, sig: i32) needs { std.sys.ProcSys } { let _ = std.sys.ProcSys.kill(pid, sig) }
 
@@ -474,7 +476,7 @@ pub fn is_lua_config(socket: str) -> bool needs { std.os.Libc } fails { std.os.E
         if v.get_view("configProvider") is .Some(x) { (x.as_str() ?? "") == "lua" } else { false }
     } catch {
         std.os.Errno { code } if code == std.os.ETIMEDOUT => fail std.os.Errno { code },
-        _ => false,
+        std.os.Errno { .. } | Stop.Fail { .. } | Stop.Missing | Stop.Usage { .. } | Stop.Help => false,
     }
 }
 
@@ -523,16 +525,7 @@ pub fn hex_digit(b: u8) -> i64 {
     else { -1 }
 }
 
-pub fn hex(bytes: [u8]) -> str {
-    let out = std.text.with_capacity(bytes.len() * 2)
-    for b in bytes {
-        out.push_byte(HEX[b >> 4])
-        out.push_byte(HEX[b & 15])
-    }
-    out
-}
-
-pub fn hash_bytes(bytes: [u8]) -> str { hex(std.crypto.sha256(bytes)) }
+pub fn hash_bytes(bytes: [u8]) -> str { std.enc.hex_str(std.crypto.sha256(bytes)) }
 
 /// SHA-256 of a file's contents.
 pub fn hash_file(path: str) -> str needs { std.os.Libc } fails { std.os.Errno } {
@@ -545,7 +538,7 @@ pub fn hash_file(path: str) -> str needs { std.os.Libc } fails { std.os.Errno } 
         if n == 0 { break }
         h.update(buf[..n])
     }
-    hex(h.finish())
+    std.enc.hex_str(h.finish())
 }
 
 /// What identifies a file's current contents: device, inode, size, mtime and ctime. Keep the text as it
@@ -584,6 +577,9 @@ pub fn memo_find(memo: str, path: str, st: std.sys.CStat) -> Memo needs { std.sy
     Memo { key, stamp, hash }
 }
 
-pub fn memo_save(m: Memo, hash: str) needs { std.os.Libc, std.sys.Process } {
-    let _ = try atomic_write(m.key, "${m.stamp} $hash")
+/// If this fails, the file is hashed again next time, so carry on with a warning.
+pub fn memo_save(m: Memo, hash: str) needs { std.os.Libc, std.sys.Process, std.sys.Stdio } {
+    if (try atomic_write(m.key, "${m.stamp} $hash")) is .Err(std.os.Errno { code }) {
+        warn("bygones: cannot save ${m.key}: ${errno_text(code)}")
+    }
 }

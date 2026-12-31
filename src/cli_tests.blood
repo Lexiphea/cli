@@ -79,7 +79,7 @@ test "paths come out clean, whether or not they already were" {
             let p = ""
             let rest = n
             for _ in 0..len {
-                p.push_byte(b"/.a"[rest % 3])
+                p.push(["/", ".", "a"][rest % 3])
                 rest /= 3
             }
             assert clean_path(p) == clean_plainly(p)

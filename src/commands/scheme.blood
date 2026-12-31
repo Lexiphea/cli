@@ -141,12 +141,18 @@ fn lock_raw(raw: i32, mode: std.os.FlockMode) -> bool needs { std.os.Libc } {
     locked is .Ok(_)
 }
 
-/// scheme.json, or a new dark scheme (saved) if it's missing or invalid.
+/// scheme.json, or a new dark scheme (saved) if it's missing, unreadable or invalid.
 pub fn Ctx.load_scheme(mut c: Ctx) needs { Sys } fails { Stop } {
     if c.loaded { return }
-    let text = std.bytes.Bytes.new()
-    let _ = try std.os.read_file("${c.p.c_state}/scheme/scheme.json", mut text)
-    if move parse_scheme(text) is .Some(s) {
+    let path = "${c.p.c_state}/scheme/scheme.json"
+    let saved: Option<Scheme> = match move (try read_bytes(path)) {
+        .Ok(text) => parse_scheme(text),
+        .Err(std.os.Errno { code }) => {
+            if code != std.os.ENOENT { warn("bygones: cannot read $path: ${errno_text(code)}; starting a new one") }
+            .None
+        }
+    }
+    if move saved is .Some(s) {
         c.cur = s
     } else {
         c.cur = Scheme { name: "dynamic", flavour: "default", mode: "dark", variant: "tonalspot", colours: Map.new() }
