@@ -59,15 +59,16 @@ run scheme set -m "$mode"
 check "a dynamic scheme's mode still changes after the cache is cleared" \
     eval 'exit_is 0 && grep -q "\"name\": \"dynamic\".*\"mode\": \"$mode\"" "$state/scheme/scheme.json" && consistent'
 
+write_scheme() { # name, flavour, mode, variant
+    printf '{"name": "%s", "flavour": "%s", "mode": "%s", "variant": "%s", "colours": {"background": "123456"}}' "$@" > "$state/scheme/scheme.json"
+}
 reset_sandbox
+write_scheme dynamic default dark tonalspot
 rm -rf "$SB/cache/bygones/schemes"
 run scheme set -m light
 check "uncached mode: colours generated, then applied" eval 'exit_is 0 && scheme_is "dynamic default light tonalspot" && consistent'
 
-# What an older version may have left: a fixed scheme, or a flavour or variant that can't be picked any more
-old_scheme() { # name, flavour, mode, variant
-    printf '{"name": "%s", "flavour": "%s", "mode": "%s", "variant": "%s", "colours": {"background": "123456"}}' "$@" > "$state/scheme/scheme.json"
-}
+# An older version may have left a fixed scheme, or a flavour or variant that can't be picked any more
 background() { python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["colours"]["background"])' "$state/scheme/scheme.json"; }
 for wall in "a wallpaper" "no wallpaper"; do
     for old in "gruvbox hard dark tonalspot" "dynamic hard dark tonalspot" "dynamic default dark vibrant"; do
@@ -75,7 +76,7 @@ for wall in "a wallpaper" "no wallpaper"; do
             reset_sandbox
             [[ $wall == a* ]] || rm -r "$state/wallpaper"
             # shellcheck disable=SC2086
-            old_scheme $old
+            write_scheme $old
             run scheme get -n
             check "$old, $wall: scheme get still works" eval 'exit_is 0 && stdout_has "^${old%% *}$" && [[ $(background) == 123456 ]]'
             run scheme set --notify -m $mode
@@ -85,7 +86,7 @@ for wall in "a wallpaper" "no wallpaper"; do
     done
     reset_sandbox
     [[ $wall == a* ]] || rm -r "$state/wallpaper"
-    old_scheme gruvbox hard dark tonalspot
+    write_scheme gruvbox hard dark tonalspot
     run wallpaper -N -p "$SB/media/fresh.png"
     check "a fixed scheme, $wall: a preview is dynamic and changes nothing" \
         eval 'exit_is 0 && stdout_has "\"name\": \"dynamic\", \"flavour\": \"default\"" && [[ $(background) == 123456 ]]'
@@ -95,7 +96,7 @@ for wall in "a wallpaper" "no wallpaper"; do
     for text in "" '{"name": 3}'; do
         reset_sandbox
         [[ $wall == a* ]] || rm -r "$state/wallpaper"
-        run scheme set -m light
+        write_scheme dynamic default light tonalspot
         run scheme set -m dark
         want=$(background)
         if [[ $text ]]; then echo "$text" > "$state/scheme/scheme.json"; else rm "$state/scheme/scheme.json"; fi
@@ -105,6 +106,7 @@ for wall in "a wallpaper" "no wallpaper"; do
     done
 done
 reset_sandbox
+write_scheme dynamic default dark tonalspot
 echo broken > "$state/wallpaper/thumbnail.jpg"
 run scheme set --notify -m light
 check "scheme set --notify reports a failure" eval 'exit_is 1 && grep -q "^notify-send .*-u critical" "$LOG"'

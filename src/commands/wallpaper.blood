@@ -780,7 +780,7 @@ fn find_walls(dir: str, mut walls: Vec<str>) needs { std.os.Libc } {
     let .Ok(entries) = try std.os.list_dir(dir) else { return }
     for e in entries {
         let path = std.path.join(dir, e.name)
-        if e.kind is .Dir { find_walls(path, mut walls) } else if has_wall_ext(path) && entry_is(dir, e, false) { walls.push(path) }
+        if e.kind is .Dir { find_walls(path, mut walls) } else if has_wall_ext(path) && entry_is_file(dir, e) { walls.push(path) }
     }
 }
 
