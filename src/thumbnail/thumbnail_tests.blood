@@ -176,7 +176,7 @@ fn jpegs_match() -> bool needs { Forks } {
 }
 
 test "a JPEG gives the package's thumbnail, however many processes share it" {
-    let good = provide { std.sys.ProcSys, std.os.Libc, Posix } { jpegs_match() }
+    let good = provide { std.sys.SystemStdio, std.sys.ProcSys, std.os.Libc, Posix } { jpegs_match() }
     assert good
 }
 
@@ -210,7 +210,7 @@ fn unpacked(text: str) -> Vec<u8> {
 }
 
 test "progressive refinement passes 62 bits at once, and stops at the band's end" {
-    provide { std.sys.ProcSys, std.os.Libc, Posix } {
+    provide { std.sys.SystemStdio, std.sys.ProcSys, std.os.Libc, Posix } {
         let dense = unpacked("eNr7f+P/bQZnhgQKwf9DDNwcDBwcDIyMggz/jzCIMDAyoIH/txg4GDFEsQGgflEBdKWMMAMY7RlXUQaWhqKC9RALodYgbIRbKEDAwUwsUAaHBEVA/v9NAAC8Yc4=")
         assert same(jpeg_thumb(dense, 0), plain_thumb(dense))
         let damaged = unpacked("eNr7f+P/bQZnBi4Kwf9DDNwcDEDIyCjI8P8IgwgDIwMa+H8LJAti1QMViAowoqlghKlgtGcMRQXREA1QZXCgCNcg0AgVYv5/EwCyMhyl")
@@ -233,7 +233,7 @@ fn odd_jpegs() -> Vec<str> {
 }
 
 test "a JPEG with unusual sampling or colours gives the package's thumbnail" {
-    provide { std.sys.ProcSys, std.os.Libc, Posix } {
+    provide { std.sys.SystemStdio, std.sys.ProcSys, std.os.Libc, Posix } {
         for text in odd_jpegs() {
             let file = unpacked(text)
             assert same(jpeg_thumb(file, 0), plain_thumb(file))
@@ -249,7 +249,7 @@ test "a JPEG with unusual sampling or colours gives the package's thumbnail" {
 }
 
 test "a progressive JPEG may have many scans" {
-    provide { std.sys.ProcSys, std.os.Libc, Posix } {
+    provide { std.sys.SystemStdio, std.sys.ProcSys, std.os.Libc, Posix } {
         // 18, as ImageMagick writes for CMYK
         let many = unpacked("eNr7f+P/OwY+x5T8pFSGFAYQ+H+bwZmBl5OLm4uDl5uLm4+Pl19YQVRYSEhYXUZOXEFP09BAT1NXx9jKy87YzM1cR9ch3NHNxy8oOMjILioxKiDBKzDI//8hBhEOBikGRRZnQQZfQYZIQQZvQYb/R4BCDMyMQMCAACyszGyMTP9vMfCxODP4MkQyeAMFGb15f5WHV1zblKoVzT5vwqN1Jl+V76j06osc+GH3+oL5j5TnpjdcWVk/+Lx7ESq4UuBJV/p1iZ9PpvADrVAUYGBkYWRmRdjAxMDIzCIoJGzIKiCiZAS0iYPRmYGRlal7pjdz9M2M0m2vFE/6x97J4rs16UbX56POclxPdjGu1fQOXvHzVTzv+XygoWICDMwMKEBB0QBqEps9k3k8yG8CjGDPIdQwMggIKio4wmy0V5RUZv8s1Rf6dOqpDo2rl/RuWz902w/UKSsA1MXExMyIpFPQ0DFQQDGxEK5ZIDDCLE7x7cSjHycwsvm8Cpy62lp99SuPG1tkhH8a2nodzw7d/ulq/mNICDAxMiOHAIjPIiJkaCQoLKqkDDbSFxQC064lb8z9bBRwapnunsszVi31Txa9c6goPWLbkYsvQna+lXPwvZ72uPIM0ExJoJnMyNHGIKjIIKDACDULGAYhb75xbDEHhwNGHDMKChgmKsLstVeMcrjx5tzla1UpHPvY+Fpuvju5oO3F1KVM26xlNwMNkAfaxYQSHEADDBUDEycKOC78CDdFYFLQTZE9EqEKx5Zv7r6x1tg7NVublbXz4gb3txwHN884w+gcN2+P6ZT5jN+EvtXjMJaJmUVYyIhVRNEQbGwkKFDWbZs7N+TH7Ik7RZ9q2r1W29au1tvTGiOzaeuqnG/cL3+vmDip4rDyF6CBIgKMqGmCwQFqCjA41IEKZATAsYoSEgKGgoqJjoEw6+wVjRrFxe+8S+jw0GJXd86w2LBN1d3j13SwbkiqYEBJFYqJAo6FcN0COkt2yPp+PvLZey0784xPfacttvlol61hLGVjD7L7vEbM7PTlt+un43GrN8jH6ngVQD2DxwR7RUIKBNTRMrgAi47Du3MNr3geHfh/EwCkEja5")
         assert same(jpeg_thumb(many, 0), plain_thumb(many))

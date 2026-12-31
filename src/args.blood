@@ -60,7 +60,7 @@ fn is_value(t: str) -> bool {
 fn label(s: Spec) -> str {
     if s.short == 0 { return "--${s.long}" }
     let out = "-"
-    out.push_byte(s.short)
+    out.push_scalar(s.short.to_u32())
     out.push("/--")
     out.push(s.long)
     out

@@ -85,7 +85,6 @@ fn Cube.cells(c: Cube) -> u64 { (c.hi[0] - c.lo[0]) * (c.hi[1] - c.lo[1]) * (c.h
 
 fn squares(r: f64, g: f64, b: f64) -> f64 { fma(b, b, fma(r, r, g * g)) }
 
-@overflow(wrap)
 fn Moments.variance(m: Moments, c: Cube) -> f64 {
     if c.cells() <= 1 { return 0.0 }
     let q = m.sq

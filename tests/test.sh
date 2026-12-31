@@ -106,6 +106,20 @@ for wall in "a wallpaper" "no wallpaper"; do
     done
 done
 reset_sandbox
+ln -sf scheme.json "$state/scheme/scheme.json"
+run scheme get -m
+check "an unreadable scheme.json is reported and replaced" \
+    eval 'exit_is 0 && stdout_has "^dark$" && grep -q "cannot read .*/scheme.json" "$ROOT/stderr" && scheme_is "dynamic default dark tonalspot"'
+reset_sandbox
+rm -rf "$SB/cache/bygones/hashes"
+touch "$SB/cache/bygones/hashes"
+run wallpaper -p "$SB/media/fresh.png"
+check "a hash that can't be saved is reported, and the preview still works" \
+    eval 'exit_is 0 && stdout_has "\"colours\"" && grep -q "cannot save .*/hashes/" "$ROOT/stderr"'
+# shellcheck disable=SC2016
+sandbox_run sh -c 'sleep .2; exec "$0" "$@"' "$CLI" wallpaper -p "$SB/media/fresh.png" > "$ROOT/stdout" 2> >(:); echo $? > "$ROOT/exit"
+check "a warning nobody reads doesn't end the preview" eval 'exit_is 0 && stdout_has "\"colours\""'
+reset_sandbox
 write_scheme dynamic default dark tonalspot
 echo broken > "$state/wallpaper/thumbnail.jpg"
 run scheme set --notify -m light
@@ -343,6 +357,10 @@ run wallpaper -h
 check "wallpaper -h prints help" eval 'exit_is 0 && stdout_has "usage: bygones wallpaper"'
 run --version
 check "--version" eval 'exit_is 0 && stdout_has "^bygones-cli 1"'
+sandbox_run "$CLI" --version > /dev/full 2> "$ROOT/stderr"; echo $? > "$ROOT/exit"
+check "output that can't be written: error" eval 'exit_is 1 && grep -q "cannot write the output: No space left" "$ROOT/stderr"'
+{ sleep .2; sandbox_run "$CLI" --version 2> "$ROOT/stderr"; echo $? > "$ROOT/exit"; } | true
+check "output nobody reads any more: no error" eval 'exit_is 0 && [[ ! -s $ROOT/stderr ]]'
 
 # Of the changes made while a browser is still busy, one more refresh finds the last.
 chromium_burst() {

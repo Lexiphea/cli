@@ -30,7 +30,7 @@ fn Config.check_section(c: Config, section: str) fails { Stop } {
     }
 }
 
-fn Config.warn_invalid(c: Config, mut out: Out) needs { std.sys.Stdio, std.sys.Process } {
+fn Config.warn_invalid(c: Config, mut out: Out) needs { std.sys.Stdio } {
     if c.invalid { out.line("\x1b[33m:: Warning: failed to parse config, invalid JSON\x1b[0m") }
 }
 
@@ -167,8 +167,9 @@ fn apply_terms(l: Look) needs { Work } fails { std.os.Errno } {
         if !all_digits(e.name) { continue }
         // Busy, closed or inaccessible terminals are skipped
         let .Ok(fd) = try std.os.open("/dev/pts/${e.name}", O_WRONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC, 0) else { continue }
-        let _ = try std.os.Libc.write(fd.borrow().raw_fd(), seq)
+        let sent = try std.os.Libc.write(fd.borrow().raw_fd(), seq)
         std.os.close_quiet(move fd)
+        if sent is .Err(std.os.Errno { code }) && code != std.os.EAGAIN && code != std.os.EIO { fail std.os.Errno { code } }
     }
 }
 
@@ -376,7 +377,12 @@ fn work_through(jobs: Vec<Job>, l: Look, queue: i32, reports: i32) needs { Work 
             let r: Vec<u8> = [next[0]]
             put_string(mut r, name)
             put_string(mut r, text[..text.floor_char_boundary(std.num.min(text.len(), 1000))])
-            let _ = try std.os.Libc.write(reports, r)
+            // Leave the other jobs to those who can report. A missing report counts as a theme that was not written.
+            if (try std.os.Libc.write(reports, r)) is .Err(_) {
+                std.os.close_quiet(std.os.from_raw(queue))
+                std.os.close_quiet(std.os.from_raw(reports))
+                return
+            }
         }
     }
     std.os.close_quiet(std.os.from_raw(queue))
@@ -444,7 +450,7 @@ pub fn apply_colours(p: Paths, cfg: Config, s: Scheme, mut out: Out) needs { Rec
     jobs.append_cloned(single)
 
     for (_, name, text) in run_jobs(jobs, l)? {
-        if name == "" { out.line(text) } else { std.sys.Stdio.eprintln("\x1b[31m:: Error: exception during \"$name()\": $text\x1b[0m") }
+        if name == "" { out.line(text) } else { warn("\x1b[31m:: Error: exception during \"$name()\": $text\x1b[0m") }
     }
 }
 

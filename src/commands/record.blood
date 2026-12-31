@@ -125,8 +125,9 @@ fn record_start(p: Paths, o: Opts, state: str) needs { Rec } fails { std.os.Errn
 /// The recorder's parent must stay around to see its exit status. Let a short-lived supervisor do that,
 /// but report launch errors to the caller.
 fn start_supervised(state: str, args: Vec<str>, target: str) needs { Rec } fails { std.os.Errno, Stop } {
+    let nobody: Option<i32> = .None
     let ends = std.sys.PipePair { read: -1, write: -1 }
-    if (try std.sys.ProcSys.pipe2(mut ends, O_CLOEXEC)) is .Err(_) { return launch(state, args, target, .None)? }
+    if (try std.sys.ProcSys.pipe2(mut ends, O_CLOEXEC)) is .Err(_) { return launch(state, args, target, mut nobody)? }
     let rx = std.os.from_raw(ends.read)
     let tx = std.os.from_raw(ends.write)
     // The recorder isn't running yet, so that the supervisor is its parent and can wait for it
@@ -134,18 +135,19 @@ fn start_supervised(state: str, args: Vec<str>, target: str) needs { Rec } fails
     if forked is .Err(_) {
         std.os.close_quiet(move rx)
         std.os.close_quiet(move tx)
-        return launch(state, args, target, .None)?
+        return launch(state, args, target, mut nobody)?
     }
     if forked is .Ok(0) {
         std.os.close_quiet(move rx)
-        let raw = std.os.into_raw(move tx)
-        // Say what went wrong, unless the caller has already returned
+        let ready: Option<i32> = .Some(std.os.into_raw(move tx))
+        // Say what went wrong, to the caller unless it has already returned
         let failed: str = try {
             leave_session()?
-            launch(state, args, target, .Some(raw))?
+            launch(state, args, target, mut ready)?
             ""
         } catch { std.os.Errno { code } => errno_text(code), s => stop_text(s) }
-        if failed != "" { tell(raw, failed) }
+        if failed == "" { return }
+        if ready is .Some(fd) { tell(fd, failed)? } else { warn("bygones: $failed") }
         return
     }
     std.os.close_quiet(move tx)
@@ -190,19 +192,19 @@ fn Request.pending(r: Request) -> bool needs { std.os.Libc } {
 }
 
 /// Tell the waiting caller, once, that the recorder has started.
-fn acknowledge(mut ready: Option<i32>) needs { std.os.Libc, std.sys.Process } {
-    if ready is .Some(fd) {
-        tell(fd, "started")
-        std.os.close_quiet(std.os.from_raw(fd))
-    }
+fn acknowledge(mut ready: Option<i32>) needs { std.os.Libc, std.sys.Process } fails { std.os.Errno } {
+    let .Some(fd) = ready else { return }
     ready = .None
+    let told = try tell(fd, "started")
+    std.os.close_quiet(std.os.from_raw(fd))
+    told?
 }
 
 fn withdraw(request: Option<Request>) needs { std.os.Libc } {
     if request is .Some(r) && r.pending() { std.os.unlink_quiet(r.path) }
 }
 
-fn launch(state: str, args: Vec<str>, target: str, ready: Option<i32>) needs { Rec } fails { std.os.Errno, Stop } {
+fn launch(state: str, args: Vec<str>, target: str, mut ready: Option<i32>) needs { Rec } fails { std.os.Errno, Stop } {
     let request: Option<Request> = if target == "" { .None } else { .Some(publish(state, target)?) }
     let started = try spawn(args, Spawn { detached: true })
     let child = match move started {
@@ -213,7 +215,7 @@ fn launch(state: str, args: Vec<str>, target: str, ready: Option<i32>) needs { R
         }
     }
     let failed: Option<Stop> = try {
-        watch(mut child, state, args, request, ready)?
+        watch(mut child, state, args, request, mut ready)?
         .None
     } catch { std.os.Errno { code } => .Some(Stop.Fail { msg: errno_text(code) }), s => .Some(s) }
     // For a slow picker or early recorder exit, clean up before returning
@@ -223,8 +225,7 @@ fn launch(state: str, args: Vec<str>, target: str, ready: Option<i32>) needs { R
 }
 
 /// Report a recorder that fails within its first second.
-fn watch(mut child: std.sys.IoChild, state: str, args: Vec<str>, request: Option<Request>, waiting: Option<i32>) needs { Rec } fails { std.os.Errno, Stop } {
-    let ready = waiting
+fn watch(mut child: std.sys.IoChild, state: str, args: Vec<str>, request: Option<Request>, mut ready: Option<i32>) needs { Rec } fails { std.os.Errno, Stop } {
     // The recorder runs whether or not this can be shown
     let shown: Option<str> = try notify(["-p", "Recording started", "Recording..."])
     let id = shown ?? ""
@@ -232,7 +233,7 @@ fn watch(mut child: std.sys.IoChild, state: str, args: Vec<str>, request: Option
     let end = std.sys.Clock.now() + 1_000_000_000
     while std.sys.Clock.now() < end {
         let pending = match request { .Some(r) => r.pending(), .None => false }
-        if !pending { acknowledge(mut ready) }
+        if !pending { acknowledge(mut ready)? }
         let left = end - std.num.min(std.sys.Clock.now(), end)
         if ready is .Some(_) { left = std.num.min(left, 5_000_000) }
         let exit = try { child.wait_within(left)? } catch { std.sys.IoError { kind, .. } => fail std.os.Errno { code: io_code(kind) } }
@@ -247,14 +248,16 @@ fn watch(mut child: std.sys.IoChild, state: str, args: Vec<str>, request: Option
         }
     }
     withdraw(request)
-    acknowledge(mut ready)
+    acknowledge(mut ready)?
 }
 
+/// When gdbus runs but fails, it says why itself.
 fn close_notification(id: str) needs { Sys } {
-    let _ = try run_status([
+    let closed = try run_status([
         "gdbus", "call", "--session", "--dest=org.freedesktop.Notifications", "--object-path=/org/freedesktop/Notifications",
         "--method=org.freedesktop.Notifications.CloseNotification", id.clone(),
     ], Spawn { stdout: .Null, limit: NOTIFY_LIMIT })
+    if closed is .Err(std.os.Errno { code }) { warn("bygones: cannot close the last notification: ${errno_text(code)}") }
 }
 
 fn recordings_dir(p: Paths) -> str needs { std.sys.Env } {
@@ -270,7 +273,7 @@ fn file_uri(p: str) -> str {
             s.push_byte(b)
         } else {
             s.push("%")
-            s.push(std.text.upper(hex([b])))
+            s.push(std.text.upper(std.enc.hex_str([b])))
         }
     }
     s
@@ -382,7 +385,9 @@ fn saved_notification(path: str) needs { Rec } fails { std.os.Errno, Stop } {
     }
     // Return to the caller from here on, keeping the directory for relative paths. If that fails, wait
     // for the action in the foreground.
-    let _ = try Posix.daemon(1, 0)
+    if (try Posix.daemon(1, 0)) is .Err(std.os.Errno { code }) {
+        warn("bygones: cannot go into the background: ${errno_text(code)}; waiting for the notification")
+    }
     let action = child_line(mut shown, mut buf, .None) ?? ""
     let_go(move shown)
     if action == "" || ((try saved_identity(path)).ok() ?? "") != saved { return }

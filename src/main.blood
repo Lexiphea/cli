@@ -79,7 +79,7 @@ fn plan_wallpaper(mut c: Ctx, args: Vec<str>) -> Next needs { Sys, std.tasks.Tas
             threshold = std.num.parse_f64(t) catch { std.Malformed { .. } => fail Stop.Usage { msg: "argument -t/--threshold: invalid float value: '$t'" } }
         }
         c.lock()?
-        let wall = random_wall(mut c, random, o.has("no-filter"), threshold, no_smart)?
+        let wall = random_wall(mut c, random, if o.has("no-filter") { .None } else { .Some(threshold) }, no_smart)?
         return .ApplyWall { cfg: theme_ready(c)?, wall }
     }
     let w = current_wall(c)?
@@ -134,16 +134,21 @@ fn help(args: Vec<str>) -> str {
 
 /// Stdout, held back until exit unless it is a terminal, so that hooks print before anything the CLI
 /// printed (as under Python's block buffering).
-pub struct Out { pub buf: std.bytes.Bytes, pub tty: bool }
+pub struct Out {
+    pub buf: std.bytes.Bytes
+    pub tty: bool
+    /// Why some of it could not be written
+    pub lost: Option<str> = .None
+}
 
-pub fn Out.line(mut o: Out, s: [u8]) needs { std.sys.Stdio, std.sys.Process } {
+pub fn Out.line(mut o: Out, s: [u8]) needs { std.sys.Stdio } {
     o.buf.push_bytes(s)
     o.buf.push_byte('\n')
     if o.tty { o.flush() }
 }
 
-pub fn Out.flush(mut o: Out) needs { std.sys.Stdio, std.sys.Process } {
-    if o.buf.len() > 0 { put_out(o.buf) }
+pub fn Out.flush(mut o: Out) needs { std.sys.Stdio } {
+    if o.buf.len() > 0 && (try put_out(o.buf)) is .Err(std.sys.IoError { kind, .. }) { o.lost = .Some(errno_text(io_code(kind))) }
     o.buf.clear()
 }
 
@@ -156,7 +161,7 @@ fn run_effect(e: Effect, mut out: Out) needs { Sys } fails { std.os.Errno, Stop 
         }
         .Link { link, target } => {
             std.os.mkdir_all(std.path.parent(link) ?? "/")?
-            try { std.os.unlink(link)? } catch { std.os.Errno { code } if code == std.os.ENOENT => {}, e => fail e }
+            if (try std.os.unlink(link)) is .Err(std.os.Errno { code }) && code != std.os.ENOENT { fail std.os.Errno { code } }
             std.os.symlink(target, link)?
         }
         .Notify { args } => { let _ = notify(args)? }
@@ -224,6 +229,10 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Proc
     out.flush()
     if failed is .Some(msg) {
         std.sys.Stdio.eprintln("bygones: $msg")
+        return 1
+    }
+    if out.lost is .Some(why) {
+        std.sys.Stdio.eprintln("bygones: cannot write the output: $why")
         return 1
     }
     0

@@ -13,9 +13,8 @@ pub fn colours_for(c_cache: str, thumb: Thumbnail, variant: str, mode: str) -> M
     }
     let base = "$c_cache/schemes/$hash"
     let cache = "$base/$variant/default/$mode.json"
-    let text = std.bytes.Bytes.new()
-    let _ = try std.os.read_file(cache, mut text)
-    if move parse_colours(text) is .Some(c) { return c }
+    let saved: Option<Map<str, str>> = match move (try read_bytes(cache)) { .Ok(text) => parse_colours(text), .Err(_) => .None }
+    if move saved is .Some(c) { return c }
 
     try {
         let score = "$base/score.json"
@@ -200,7 +199,7 @@ fn scheme_for(source: Hct, variant: str, light: bool) -> Map<str, str> {
     let out: Map<str, str> = Map.with_capacity(136)
     for i in 0..n.names.len() {
         let rgb = n.colours[i].rgb
-        out.insert(n.names[i].clone(), hex([channel(rgb, 16), channel(rgb, 8), channel(rgb, 0)]))
+        out.insert(n.names[i].clone(), std.enc.hex_str([channel(rgb, 16), channel(rgb, 8), channel(rgb, 0)]))
     }
     let success: [str; 4] = if light { ["4F6354", "FFFFFF", "D1E8D5", "0C1F13"] } else { ["B5CCBA", "213528", "374B3E", "D1E9D6"] }
     out.insert("success", success[0].clone())
