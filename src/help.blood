@@ -19,25 +19,15 @@ subcommands:
     wallpaper    manage the wallpaper
     record       start a screen recording"#
 
-pub const HELP_SCHEME: str = r#"usage: bygones scheme [-h] {list,get,set} ...
+pub const HELP_SCHEME: str = r#"usage: bygones scheme [-h] {get,set} ...
 
 options:
   -h, --help      show this help message and exit
 
 subcommands:
-  {list,get,set}
-    list          list available schemes
+  {get,set}
     get           get scheme properties
-    set           set the current scheme"#
-
-pub const HELP_SCHEME_LIST: str = r#"usage: bygones scheme list [-h] [-n] [-f] [-m] [-v]
-
-options:
-  -h, --help      show this help message and exit
-  -n, --names     list scheme names
-  -f, --flavours  list scheme flavours
-  -m, --modes     list scheme modes
-  -v, --variants  list scheme variants"#
+    set           set the scheme mode"#
 
 pub const HELP_SCHEME_GET: str = r#"usage: bygones scheme get [-h] [-n] [-f] [-m] [-v]
 
@@ -48,20 +38,13 @@ options:
   -m, --mode     print the current scheme mode
   -v, --variant  print the current scheme variant"#
 
-pub const HELP_SCHEME_SET: str = r#"usage: bygones scheme set [-h] [--notify] [-r] [-n NAME] [-f FLAVOUR]
-                          [-m {dark,light}] [-v VARIANT]
+pub const HELP_SCHEME_SET: str = r#"usage: bygones scheme set [-h] [--notify] [-m {dark,light}]
 
 options:
   -h, --help            show this help message and exit
   --notify              send a notification on error
-  -r, --random          switch to a random scheme
-  -n, --name NAME       the name of the scheme to switch to (see `bygones scheme list -n`)
-  -f, --flavour FLAVOUR
-                        the flavour to switch to
   -m, --mode {dark,light}
-                        the mode to switch to
-  -v, --variant VARIANT
-                        the variant to switch to (see `bygones scheme list -v`)"#
+                        the mode to switch to"#
 
 pub const HELP_WALLPAPER: str = r#"usage: bygones wallpaper [-h] [-p [PATH ...]] [-r [DIR]] [-f FILE] [-n]
                          [-t THRESHOLD] [-N]

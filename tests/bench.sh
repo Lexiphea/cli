@@ -21,7 +21,6 @@ printf '%s\0' "${previews[@]}" "$SB/walls/pair/"*.jpg |
 
 cmds=(
     "scheme get"
-    "scheme list"
     "scheme set --notify -m dark"
     "wallpaper -p $WALLS/wallhaven-rq6qp7.jpg"
     "wallpaper -f $WALLS/wallhaven-rq6qp7.jpg"

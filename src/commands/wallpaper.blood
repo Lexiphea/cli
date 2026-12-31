@@ -536,8 +536,8 @@ fn preview(c_cache: str, cur: Scheme, wall: str, no_smart: bool, turns: Option<v
     let cached = cached_wall(c_cache, wall, check_wall(wall)?, turns)?
     let mode = if no_smart { cur.mode.clone() } else { cached.mode.clone() }
     let variant = if no_smart { cur.variant.clone() } else { cached.variant.clone() }
-    let colours = colours_for(c_cache, cached.thumb, variant, cur.flavour, mode)?
-    std.text.from_utf8_lossy(Scheme { name: "dynamic", flavour: cur.flavour.clone(), mode, variant, colours }.to_json())
+    let colours = colours_for(c_cache, cached.thumb, variant, mode)?
+    std.text.from_utf8_lossy(Scheme { name: "dynamic", flavour: "default", mode, variant, colours }.to_json())
 }
 
 /// Whether `png_thumb` or `jpeg_thumb` probably takes a file. Deep and interlaced PNGs need the image package.
@@ -566,6 +566,7 @@ fn preview_lane(c_cache: str, cur: Scheme, walls: Vec<str>, no_smart: bool, next
 /// `wallpaper -p`: a line per wallpaper, in argument order, up to the first that fails.
 pub fn print_colours(mut c: Ctx, first: str, more: Vec<str>, no_smart: bool) needs { Sys, std.tasks.Tasks } fails { Stop } {
     c.load_scheme()?
+    let _ = c.go_dynamic()
     let walls: Vec<str> = [first.clone()]
     walls.append_cloned(more)
     if more.is_empty() {
@@ -603,13 +604,14 @@ pub fn set_wall(mut c: Ctx, file: str, no_smart: bool, move cached: Option<Cache
     let dir = "${c.p.c_state}/wallpaper"
     c.effects.push(.Text { path: "$dir/path.txt", text: wall.clone() })
     c.effects.push(.Link { link: "$dir/current", target: wall.clone() })
-    // A copy, so that dynamic schemes still work after the cache is cleared
+    // A copy, so that the mode can still change after the cache is cleared
     c.effects.push(.Write { path: "$dir/thumbnail.jpg", text: jpg })
     c.thumb = found.thumb.clone()
     c.load_scheme()?
-    if c.cur.name == "dynamic" && !no_smart {
-        let _ = c.set_mode(found.mode)?
-        let _ = c.set_variant(found.variant)
+    let _ = c.go_dynamic()
+    if !no_smart {
+        c.cur.mode = found.mode.clone()
+        c.cur.variant = found.variant.clone()
     }
     c.update()?
     wall

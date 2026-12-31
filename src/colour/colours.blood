@@ -3,7 +3,7 @@
 namespace bygones
 
 /// The cached scheme for a thumbnail, generating it on a miss.
-pub fn colours_for(c_cache: str, thumb: Thumbnail, variant: str, flavour: str, mode: str) -> Map<str, str> needs { Work } fails { Stop } {
+pub fn colours_for(c_cache: str, thumb: Thumbnail, variant: str, mode: str) -> Map<str, str> needs { Work } fails { Stop } {
     let hash = match thumb.hash {
         .Some(h) => h.clone(),
         .None => try { hash_file(thumb.path)? } catch {
@@ -12,7 +12,7 @@ pub fn colours_for(c_cache: str, thumb: Thumbnail, variant: str, flavour: str, m
         }
     }
     let base = "$c_cache/schemes/$hash"
-    let cache = "$base/$variant/$flavour/$mode.json"
+    let cache = "$base/$variant/default/$mode.json"
     let text = std.bytes.Bytes.new()
     let _ = try std.os.read_file(cache, mut text)
     if move parse_colours(text) is .Some(c) { return c }
@@ -30,7 +30,7 @@ pub fn colours_for(c_cache: str, thumb: Thumbnail, variant: str, flavour: str, m
                 best
             }
         }
-        let colours = scheme_for(primary, variant, flavour, mode == "light")
+        let colours = scheme_for(primary, variant, mode == "light")
         let json = std.bytes.Bytes.new()
         dump_colours(colours, mut json)
         atomic_write(cache, json)?
@@ -40,6 +40,9 @@ pub fn colours_for(c_cache: str, thumb: Thumbnail, variant: str, flavour: str, m
         e => fail e,
     }
 }
+
+/// The colours to use while there is no wallpaper, made from an indigo.
+pub fn default_colours(variant: str, mode: str) -> Map<str, str> { scheme_for(Hct.of(0x7171ac), variant, mode == "light") }
 
 /// The colour picked for this thumbnail before, as an opaque ARGB number.
 fn saved_score(path: str) -> Option<u32> needs { std.os.Libc } {
@@ -127,22 +130,9 @@ fn hcts_of(colours: [u32; 30]) -> [Hct; 30] {
     out
 }
 
-/// The first terminal colour's index, after the Material colours and their aliases
-const TERM0: u64 = 64
-
-fn lighten(c: Hct, amount: f64) -> Hct {
-    let by = (100.0 - c.tone) * amount
-    Hct.from(c.hue, c.chroma + by / 5.0, c.tone + by)
-}
-
 fn darken(c: Hct, amount: f64) -> Hct {
     let by = c.tone * amount
     Hct.from(c.hue, c.chroma - by / 5.0, c.tone - by)
-}
-
-fn greyscale(c: Hct, light: bool) -> Hct {
-    let g = if light { darken(c, 0.35) } else { lighten(c, 0.65) }
-    Hct.from(g.hue, 0.0, g.tone)
 }
 
 /// Turn a colour's hue up to 80% of the way to another's (at most 100 degrees) and scale its tone.
@@ -162,9 +152,7 @@ fn Named.push(mut n: Named, name: str, c: Hct) {
 
 fn less_chroma(c: Hct) -> Hct { Hct.from(c.hue, c.chroma - 15.0, c.tone) }
 
-fn scheme_for(source: Hct, variant: str, flavour: str, light: bool) -> Map<str, str> {
-    let mono = variant == "monochrome"
-    let hard = flavour == "hard"
+fn scheme_for(source: Hct, variant: str, light: bool) -> Map<str, str> {
     let m = Material.new(source, Variant.of(variant), !light)
     let n = Named { names: [], colours: [] }
     for (name, role, pal) in MATERIAL { n.push(name, m.color(role, pal)) }
@@ -176,16 +164,14 @@ fn scheme_for(source: Hct, variant: str, flavour: str, light: bool) -> Map<str, 
         let boost: f64 = if i < 8 { 0.35 } else if i < 16 || light { 0.2 } else { 0.05 }
         let name = if i < 16 { "term$i" } else { FIXED[i - 16].clone() }
         if light { boost = -boost }
-        n.push(name, if mono { greyscale(c, light) } else { harmonize(c, key, boost) })
+        n.push(name, harmonize(c, key, boost))
     }
     let primary = n.colours[20]
     let selection = n.colours[29]
     for i in 0..5u64 {
         let name = KDE_NAMES[i]
-        let a = harmonize(KDE_HCT[i], primary, 0.1)
-        let b = harmonize(KDE_HCT[i], selection, 0.1)
-        n.push(name, if mono { greyscale(a, light) } else { a })
-        n.push("${name}Selection", if mono { greyscale(b, light) } else { b })
+        n.push(name, harmonize(KDE_HCT[i], primary, 0.1))
+        n.push("${name}Selection", harmonize(KDE_HCT[i], selection, 0.1))
     }
 
     if variant == "neutral" {
@@ -196,12 +182,6 @@ fn scheme_for(source: Hct, variant: str, flavour: str, light: bool) -> Map<str, 
             n.colours[59 + i] = n.colours[53 + i]
         }
     }
-    if hard {
-        for i in 0..n.colours.len() {
-            if i == 0 || n.names[i].starts_with("surface") { n.colours[i] = soften(n.colours[i], 0.8, light) }
-        }
-        n.colours[TERM0] = soften(n.colours[TERM0], 0.9, light)
-    }
 
     // Deprecated names
     let surface = n.colours[2]
@@ -211,12 +191,10 @@ fn scheme_for(source: Hct, variant: str, flavour: str, light: bool) -> Map<str, 
     n.push("subtext1", n.colours[12])
     n.push("subtext0", outline)
     for (name, w) in [("overlay2", 0.86f64), ("overlay1", 0.71), ("overlay0", 0.57), ("surface2", 0.43), ("surface1", 0.29), ("surface0", 0.14)] {
-        let c = Hct.of(mix_rgb(from, to, w))
-        n.push(name, if hard { soften(c, 0.8, light) } else { c })
+        n.push(name, Hct.of(mix_rgb(from, to, w)))
     }
     for (name, by) in [("base", 0.0f64), ("mantle", 0.03), ("crust", 0.05)] {
-        let c = if by == 0.0 { surface } else { darken(surface, by) }
-        n.push(name, if hard { soften(c, 0.9, light) } else { c })
+        n.push(name, if by == 0.0 { surface } else { darken(surface, by) })
     }
 
     let out: Map<str, str> = Map.with_capacity(136)
@@ -231,6 +209,3 @@ fn scheme_for(source: Hct, variant: str, flavour: str, light: bool) -> Map<str, 
     out.insert("onSuccessContainer", success[3].clone())
     out
 }
-
-/// The hard flavour's surfaces: closer to white, or to black by `dark`.
-fn soften(c: Hct, dark: f64, light: bool) -> Hct { if light { lighten(c, 0.4) } else { darken(c, dark) } }

@@ -133,10 +133,8 @@ EOF
         "wallpaper -f $WALLS/pink_explosion_light_4k.png" \
         "wallpaper -f $WALLS/b-139.jpg" \
         "wallpaper -f $WALLS/wallhaven-rq6qp7.jpg" \
-        "scheme set -n dynamic -v vibrant" \
         "scheme set -m light" \
-        "scheme set -v tonalspot -m dark" \
-        "scheme set -f hard"; do
+        "scheme set -m dark"; do
         # shellcheck disable=SC2086
         sandbox_run "$CLI" $args > /dev/null || echo ":: warm-up failed: $args" >&2
     done

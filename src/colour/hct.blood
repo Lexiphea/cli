@@ -234,7 +234,6 @@ pub fn Hct.of(rgb: u32) -> Hct {
 pub fn Hct.from(hue: f64, chroma: f64, tone: f64) -> Hct { Hct.of(solve(hue, chroma, tone)) }
 
 fn is_yellow(hue: f64) -> bool { hue >= 105.0 && hue < 125.0 }
-fn is_cyan(hue: f64) -> bool { hue >= 170.0 && hue < 207.0 }
 fn is_blue(hue: f64) -> bool { hue >= 250.0 && hue < 270.0 }
 
 const SCALED_DISCOUNT_FROM_LINRGB: [[f64; 3]; 3] = [

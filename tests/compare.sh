@@ -117,36 +117,30 @@ block_fuzzel() { blocked fuzzel; }
 block_zed() { blocked zed; }
 no_scheme() { rm "$SB/state/bygones/scheme/scheme.json"; }
 bad_scheme() { echo '{"name": 3}' > "$SB/state/bygones/scheme/scheme.json"; }
+fixed() { sed -i 's/"dynamic", "flavour": "default"/"gruvbox", "flavour": "hard"/' "$SB/state/bygones/scheme/scheme.json"; }
 no_thumb() { rm "$SB/state/bygones/wallpaper/thumbnail.jpg"; }
 # With one of the pair current, only the other can be picked
 on_pair() { printf %s "$SB/walls/pair/current.jpg" > "$SB/state/bygones/wallpaper/path.txt"; }
 no_wall() { rm -r "$SB/state/bygones/wallpaper"; }
 
-for a in "" "-h" "-v" "--version" "-vx" "nope" "--nope" "scheme" "scheme -h" "scheme nope" "scheme -x" "scheme list -h" \
+for a in "" "-h" "-v" "--version" "-vx" "nope" "--nope" "scheme" "scheme -h" "scheme nope" "scheme -x" \
     "scheme get -h" "scheme set -h" "wallpaper -h" "shell -h" "record -h" "scheme get -nx" "scheme get --name=x" \
-    "scheme get -n=x" "scheme get x" "scheme set -n nope" "scheme set -m nope" "scheme set -v nope" "scheme set -n" \
-    "scheme set -m=light -v" "wallpaper -f" "wallpaper -r x -t abc" "wallpaper -t -1.5" "wallpaper x" "wallpaper -Nx"; do
+    "scheme get -n=x" "scheme get x" "scheme set -m nope" "scheme set -m" \
+    "scheme set -m=light -x" "wallpaper -f" "wallpaper -r x -t abc" "wallpaper -t -1.5" "wallpaper x" "wallpaper -Nx"; do
     # shellcheck disable=SC2086
     case_ "args: '$a'" $a
 done
 for a in "" -n -f -m -v -nfmv "-n -v"; do
     # shellcheck disable=SC2086
     case_ "scheme get $a" scheme get $a
-    # shellcheck disable=SC2086
-    case_ "scheme list $a" scheme list $a
 done
 SETUP=no_scheme case_ "scheme get, no scheme.json" scheme get
 SETUP=bad_scheme case_ "scheme get, bad scheme.json" scheme get
-SETUP=no_wall case_ "scheme list, no wallpaper" scheme list
 case_ "scheme set, no args" scheme set
-case_ "scheme set same" scheme set -n dynamic
-for n in catppuccin gruvbox rosepine; do case_ "scheme set $n" scheme set -n "$n"; done
+case_ "scheme set same" scheme set -m dark
 case_ "scheme set light" scheme set -m light
-case_ "scheme set vibrant" scheme set -v vibrant
-case_ "scheme set bad flavour" scheme set --notify -f nope
-case_ "scheme set flavour" scheme set -n catppuccin -f latte
-case_ "scheme set bad mode" scheme set --notify -n catppuccin -f mocha -m light
-SETUP=no_wall case_ "scheme set dynamic, no wallpaper" scheme set --notify -n dynamic -m light
+for s in no_scheme bad_scheme no_wall fixed; do SETUP=$s case_ "scheme set light, $s" scheme set --notify -m light; done
+SETUP=fixed case_ "wallpaper -f, fixed" wallpaper -f "$WALLS/b-139.jpg"
 for s in light invalid array bad_section bad_icon hooks block_btop block_fuzzel block_zed; do SETUP=$s case_ "config $s" scheme set -m dark; done
 
 case_ "wallpaper" wallpaper

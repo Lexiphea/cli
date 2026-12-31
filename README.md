@@ -2,7 +2,7 @@
 
 A fork of [caelestia-dots/cli](https://github.com/caelestia-dots/cli) written in [Blood](https://blood-lang.org). It builds the `bygones` command for the desktop in [Lexiphea/lexiphea-dotfiles](https://github.com/Lexiphea/lexiphea-dotfiles), where it is a git submodule.
 
-`bygones` controls the shell, colour schemes, wallpapers, and screen recordings.
+`bygones` controls the shell, wallpapers, their colours in dark or light mode, and screen recordings.
 
 ## Installation
 
@@ -15,7 +15,7 @@ ln -s "$PWD/target/bygones" ~/.local/bin/bygones
 sudo cp completions/bygones.fish /usr/share/fish/vendor_completions.d/bygones.fish
 ```
 
-The binary reads colour schemes and templates from `src/data` in this checkout. Keep `target/bygones` where `./build` puts it and symlink to it instead of moving it.
+The binary reads app templates from `src/data` in this checkout. Keep `target/bygones` where `./build` puts it and symlink to it instead of moving it.
 
 In [Lexiphea/lexiphea-dotfiles](https://github.com/Lexiphea/lexiphea-dotfiles), `setup-dotfiles.sh` installs the packages, builds the binary, links it along with the fish completions, and allows its `.envrc`.
 
@@ -95,6 +95,16 @@ subcommands:
     wallpaper    manage the wallpaper
     record       start a screen recording
 ```
+
+### Dark and light mode
+
+Colours follow the wallpaper. Setting a wallpaper also picks the mode that suits it, unless you pass `-N`. To switch modes yourself:
+
+```sh
+bygones scheme set -m light
+```
+
+Until you set a wallpaper, `bygones` uses a default indigo.
 
 ### Wallpaper previews
 

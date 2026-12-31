@@ -76,16 +76,10 @@ complete -c bygones -n "$seen shell && $seen wallpaper && $seen set" -F
 complete -c bygones -n "$seen shell && $seen notifs && not $seen clear" -a 'clear' -d 'Clear popup notifications'
 
 # Scheme
-set -l commands list get set
+set -l commands get set
 set -l not_seen "$seen scheme && not $seen $commands"
-complete -c bygones -n $not_seen -a 'list' -d 'List available schemes'
 complete -c bygones -n $not_seen -a 'get' -d 'Get scheme properties'
-complete -c bygones -n $not_seen -a 'set' -d 'Set the current scheme'
-
-complete -c bygones -n "$seen scheme && $seen list" -s 'n' -l 'names' -d 'List scheme names'
-complete -c bygones -n "$seen scheme && $seen list" -s 'f' -l 'flavours' -d 'List scheme flavours'
-complete -c bygones -n "$seen scheme && $seen list" -s 'm' -l 'modes' -d 'List scheme modes'
-complete -c bygones -n "$seen scheme && $seen list" -s 'v' -l 'variants' -d 'List scheme variants'
+complete -c bygones -n $not_seen -a 'set' -d 'Set the scheme mode'
 
 complete -c bygones -n "$seen scheme && $seen get" -s 'n' -l 'name' -d 'Get scheme name'
 complete -c bygones -n "$seen scheme && $seen get" -s 'f' -l 'flavour' -d 'Get scheme flavour'
@@ -93,11 +87,7 @@ complete -c bygones -n "$seen scheme && $seen get" -s 'm' -l 'mode' -d 'Get sche
 complete -c bygones -n "$seen scheme && $seen get" -s 'v' -l 'variant' -d 'Get scheme variant'
 
 complete -c bygones -n "$seen scheme && $seen set" -l 'notify' -d 'Send a notification on error'
-complete -c bygones -n "$seen scheme && $seen set" -s 'r' -l 'random' -d 'Switch to a random scheme'
-complete -c bygones -n "$seen scheme && $seen set" -s 'n' -l 'name' -d 'Set scheme name' -a '(bygones scheme list -n)' -x
-complete -c bygones -n "$seen scheme && $seen set" -s 'f' -l 'flavour' -d 'Set scheme flavour' -a '(bygones scheme list -f)' -x
-complete -c bygones -n "$seen scheme && $seen set" -s 'm' -l 'mode' -d 'Set scheme mode' -a '(bygones scheme list -m)' -x
-complete -c bygones -n "$seen scheme && $seen set" -s 'v' -l 'variant' -d 'Set scheme variant' -a '(bygones scheme list -v)' -x
+complete -c bygones -n "$seen scheme && $seen set" -s 'm' -l 'mode' -d 'Set scheme mode' -a 'dark light' -x
 
 # Record
 complete -c bygones -n "$seen record" -s 'r' -l 'region' -d 'Capture region'
