@@ -6,7 +6,7 @@ A fork of [caelestia-dots/cli](https://github.com/caelestia-dots/cli) written in
 
 ## Installation
 
-Install [`blood`](https://blood-lang.org) 0.0.19, `clang`, glibc's static libraries, and the [runtime dependencies](#dependencies). Then clone the repository, build the binary, and link it onto your `PATH`:
+Install [`blood`](https://blood-lang.org) 0.0.26, `clang`, glibc's static libraries, and the [runtime dependencies](#dependencies). Then clone the repository, build the binary, and link it onto your `PATH`:
 
 ```sh
 git clone https://github.com/Lexiphea/cli.git bygones-cli && cd bygones-cli

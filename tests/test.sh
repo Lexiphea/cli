@@ -571,7 +571,7 @@ printf '#!/bin/sh\necho 42\n' > "$TMPDIR/notify-send"
 printf '#!/bin/sh\nfor id; do :; done; echo "$id" >> "$TMPDIR/closed"\n' > "$TMPDIR/gdbus"
 chmod +x "$TMPDIR/notify-send" "$TMPDIR/gdbus"
 mkfifo "$TMPDIR/ready"
-truncate -s 300M "$state/recording.mp4"
+head -c 300M /dev/zero > "$state/recording.mp4"
 echo 1 > "$state/notifid.txt"
 bash -c 'exec -a gpu-screen-recorder bash -c "$1"' _ '
     trap "exit 0" TERM
@@ -591,7 +591,7 @@ files=("$BYGONES_RECORDINGS_DIR"/*.mp4)
 [[ $(ls "$state"/*.mp4) == "$state/recording.mp4" ]]
 # If the copy fails, the message says where the recording is
 mount -t tmpfs -o size=1M tmpfs "$BYGONES_RECORDINGS_DIR"
-truncate -s 9M "$state/recording.mp4"
+head -c 9M /dev/zero > "$state/recording.mp4"
 bash -c 'exec -a gpu-screen-recorder bash -c "$1"' _ 'trap "exit 0" TERM; echo ready > "$TMPDIR/ready"; while :; do sleep 0.01; done' &
 read -r _ < "$TMPDIR/ready"
 if "$1" record 2> "$TMPDIR/err"; then exit 1; fi
